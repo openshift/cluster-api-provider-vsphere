@@ -112,5 +112,5 @@ tilt-settings.json
 tilt-settings.yaml
 .tiltbuild
 
-# Claude Code local instructions
-.claude/
+# Do not ignore files in vendor directory
+!vendor/**
