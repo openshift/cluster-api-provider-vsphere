@@ -45,6 +45,10 @@ func NetOpNetworkProvider(client client.Client) services.NetworkProvider {
 	}
 }
 
+func (np *netopNetworkProvider) Name() string {
+	return VSphereDistributedNetworkProviderName
+}
+
 func (np *netopNetworkProvider) SupportsIPv6DualStack() bool {
 	return false
 }
@@ -55,6 +59,10 @@ func (np *netopNetworkProvider) HasLoadBalancer() bool {
 }
 
 func (np *netopNetworkProvider) SupportsVMReadinessProbe() bool {
+	return true
+}
+
+func (np *netopNetworkProvider) SupportsSupervisorService() bool {
 	return true
 }
 

@@ -39,7 +39,7 @@ import (
 	"sigs.k8s.io/cluster-api-provider-vsphere/feature"
 	capvcontext "sigs.k8s.io/cluster-api-provider-vsphere/pkg/context"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/context/vmware"
-	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/services/network"
+	inframanager "sigs.k8s.io/cluster-api-provider-vsphere/pkg/manager"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/services/vmoperator"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/util"
 )
@@ -70,10 +70,12 @@ var _ = Describe("Cluster Controller Tests", func() {
 		clusterCtx, controllerManagerContext = util.CreateClusterContext(cluster, vsphereCluster)
 		vsphereMachine = util.CreateVSphereMachine(machineName, clusterName, className, imageName, storageClass, controlPlaneLabelTrue)
 
+		networkProviderFactory, err := inframanager.NewStaticNetworkProviderFactory(ctx, controllerManagerContext.Client, "")
+		Expect(err).ToNot(HaveOccurred())
 		reconciler = &ClusterReconciler{
-			Client:          controllerManagerContext.Client,
-			Recorder:        apirecord.NewFakeRecorder(100),
-			NetworkProvider: network.DummyNetworkProvider(),
+			Client:                 controllerManagerContext.Client,
+			Recorder:               apirecord.NewFakeRecorder(100),
+			NetworkProviderFactory: networkProviderFactory,
 			ControlPlaneService: &vmoperator.CPService{
 				Client: controllerManagerContext.Client,
 			},
@@ -87,7 +89,7 @@ var _ = Describe("Cluster Controller Tests", func() {
 	Context("Test VSphereMachineToCluster", func() {
 		It("Returns nil if there is no IP address", func() {
 			request := reconciler.VSphereMachineToCluster(ctx, vsphereMachine)
-			Expect(request).Should(BeNil())
+			Expect(request).To(BeNil())
 		})
 
 		It("Returns valid request with IP address", func() {
@@ -98,9 +100,9 @@ var _ = Describe("Cluster Controller Tests", func() {
 				},
 			}
 			request := reconciler.VSphereMachineToCluster(ctx, vsphereMachine)
-			Expect(request).ShouldNot(BeNil())
-			Expect(request[0].Namespace).Should(Equal(cluster.Namespace))
-			Expect(request[0].Name).Should(Equal(cluster.Name))
+			Expect(request).ToNot(BeNil())
+			Expect(request[0].Namespace).To(Equal(cluster.Namespace))
+			Expect(request[0].Name).To(Equal(cluster.Name))
 		})
 	})
 
@@ -128,19 +130,19 @@ var _ = Describe("Cluster Controller Tests", func() {
 
 		It("Returns nil if object is not KCP", func() {
 			request := reconciler.KubeadmControlPlaneToCluster(ctx, vsphereCluster)
-			Expect(request).Should(BeNil())
+			Expect(request).To(BeNil())
 		})
 
 		It("Returns nil if there is no Cluster name label", func() {
 			kcp.Labels = nil
 			request := reconciler.KubeadmControlPlaneToCluster(ctx, kcp)
-			Expect(request).Should(BeNil())
+			Expect(request).To(BeNil())
 		})
 
 		It("Returns nil if Cluster is not found", func() {
 			kcp.Labels[clusterv1.ClusterNameLabel] = "non-existent-cluster"
 			request := reconciler.KubeadmControlPlaneToCluster(ctx, kcp)
-			Expect(request).Should(BeNil())
+			Expect(request).To(BeNil())
 		})
 
 		It("Returns nil if Cluster has no InfrastructureRef", func() {
@@ -152,7 +154,7 @@ var _ = Describe("Cluster Controller Tests", func() {
 
 			kcp.Labels[clusterv1.ClusterNameLabel] = "cluster-no-infra"
 			request := reconciler.KubeadmControlPlaneToCluster(ctx, kcp)
-			Expect(request).Should(BeNil())
+			Expect(request).To(BeNil())
 		})
 
 		It("Returns nil if Cluster InfrastructureRef is not VSphereCluster", func() {
@@ -164,14 +166,14 @@ var _ = Describe("Cluster Controller Tests", func() {
 
 			kcp.Labels[clusterv1.ClusterNameLabel] = "cluster-wrong-infra"
 			request := reconciler.KubeadmControlPlaneToCluster(ctx, kcp)
-			Expect(request).Should(BeNil())
+			Expect(request).To(BeNil())
 		})
 
 		It("Returns valid request", func() {
 			request := reconciler.KubeadmControlPlaneToCluster(ctx, kcp)
-			Expect(request).ShouldNot(BeNil())
-			Expect(request[0].Namespace).Should(Equal(vsphereCluster.Namespace))
-			Expect(request[0].Name).Should(Equal(vsphereCluster.Name))
+			Expect(request).ToNot(BeNil())
+			Expect(request[0].Namespace).To(Equal(vsphereCluster.Namespace))
+			Expect(request[0].Name).To(Equal(vsphereCluster.Name))
 		})
 	})
 
@@ -181,7 +183,7 @@ var _ = Describe("Cluster Controller Tests", func() {
 				metav1.Condition{Type: vmwarev1.VSphereClusterResourcePolicyReadyCondition, Status: metav1.ConditionTrue},
 				metav1.Condition{Type: vmwarev1.VSphereClusterFailureDomainsReadyCondition, Status: metav1.ConditionTrue}, // Setup FailureDomains condition
 			)
-			reconciler.reconcileDelete(clusterCtx)
+			reconciler.reconcileDelete(ctx, clusterCtx)
 
 			// Verify ResourcePolicy condition
 			c1 := conditions.Get(clusterCtx.VSphereCluster, vmwarev1.VSphereClusterResourcePolicyReadyCondition)
@@ -200,7 +202,7 @@ var _ = Describe("Cluster Controller Tests", func() {
 			otherReady := "OtherReady"
 			clusterCtx.VSphereCluster.Status.Conditions = append(clusterCtx.VSphereCluster.Status.Conditions,
 				metav1.Condition{Type: otherReady, Status: metav1.ConditionTrue})
-			reconciler.reconcileDelete(clusterCtx)
+			reconciler.reconcileDelete(ctx, clusterCtx)
 			c := conditions.Get(clusterCtx.VSphereCluster, otherReady)
 			Expect(c).NotTo(BeNil())
 			Expect(c.Status).NotTo(Equal(metav1.ConditionFalse))
@@ -371,10 +373,10 @@ func TestClusterReconciler_reconcileFailureDomains(t *testing.T) {
 			want: []clusterv1.FailureDomain{
 				{
 					Name:         "zone-a",
-					ControlPlane: ptr.To(true),
+					ControlPlane: new(true),
 				}, {
 					Name:         "zone-b",
-					ControlPlane: ptr.To(false),
+					ControlPlane: new(false),
 				},
 			},
 			wantCondition: metav1.Condition{
@@ -468,7 +470,7 @@ func zone(namespace, name string, deleting bool) *topologyv1.Zone {
 	}
 
 	if deleting {
-		z.ObjectMeta.DeletionTimestamp = ptr.To(metav1.Now())
+		z.ObjectMeta.DeletionTimestamp = new(metav1.Now())
 		z.ObjectMeta.Finalizers = []string{"deletion.test.io/protection"}
 	}
 	return z
@@ -479,7 +481,7 @@ func failureDomains(names ...string) []clusterv1.FailureDomain {
 	for _, name := range names {
 		fds = append(fds, clusterv1.FailureDomain{
 			Name:         name,
-			ControlPlane: ptr.To(true),
+			ControlPlane: new(true),
 		})
 	}
 	return fds

@@ -50,6 +50,25 @@ const (
 	// alpha: v1.15
 	NodeAutoPlacement featuregate.Feature = "NodeAutoPlacement"
 
+	// WorkerStrictAntiAffinity is a feature gate for the WorkerStrictAntiAffinity functionality for supervisor.
+	// Requires vm-operator v1alpha6 or later on the supervisor.
+	//
+	// alpha: v1.18
+	WorkerStrictAntiAffinity featuregate.Feature = "WorkerStrictAntiAffinity"
+
+	// ClusterNetworkProvider is a feature gate for the per-cluster network provider functionality
+	// for supervisor. When enabled, the network provider is resolved per-cluster from
+	// VSphereCluster.spec.network.provider instead of the static --network-provider flag.
+	//
+	// alpha: v1.18
+	ClusterNetworkProvider featuregate.Feature = "ClusterNetworkProvider"
+
+	// ExternallyManagedProvider gates setting VSphereCluster.spec.network.provider to
+	// ExternallyManaged and registering the ExternallyManaged network provider.
+	//
+	// alpha: v1.18
+	ExternallyManagedProvider featuregate.Feature = "ExternallyManagedProvider"
+
 	// InfrastructurePolicies is a feature gate for the Support for Supervisor infrastructure policies.
 	// When enabled, VSphereMachine.spec.policies are validated on admission and
 	// mapped to the underlying VirtualMachine spec.
@@ -57,17 +76,36 @@ const (
 	// alpha: v1.17
 	InfrastructurePolicies featuregate.Feature = "InfrastructurePolicies"
 
+	// HostMaintenanceMode enables host maintenance handling for Supervisor VMs.
+	// Requires vm-operator v1alpha5 or later on the supervisor.
+	//
+	// alpha: v1.18
+	HostMaintenanceMode featuregate.Feature = "HostMaintenanceMode"
+
+	// VolumeControllerParameters is a feature gate for setting volume parameters such as
+	// controller bus number, unit number, etc. when attaching VSphereMachine volumes.
+	// Requires vm-operator v1alpha5 or later on the supervisor.
+	//
+	// alpha: v1.18
+	VolumeControllerParameters featuregate.Feature = "VolumeControllerParameters"
+
 	// PriorityQueue is a feature gate that controls if the controller uses the controller-runtime PriorityQueue
 	// instead of the default queue implementation.
 	//
 	// alpha: v1.13
 	// beta: v1.16
+	// GA: v1.18
+	//
+	// Deprecated: PriorityQueue feature is now GA and the corresponding feature flag will be removed in the v1.20 release.
 	PriorityQueue featuregate.Feature = "PriorityQueue"
 
 	// ReconcilerRateLimiting is a feature gate that controls if reconcilers are rate-limited.
 	// Note: Currently the feature gate is rate-limiting to 1 request / 1 second.
 	//
 	// beta: v1.16
+	// GA: v1.18
+	//
+	// Deprecated: ReconcilerRateLimiting feature is now GA and the corresponding feature flag will be removed in the v1.20 release.
 	ReconcilerRateLimiting featuregate.Feature = "ReconcilerRateLimiting"
 
 	// IPv6DualStack enables IPv6 and dualstack support for clusters with NSX-VPC network provider.
@@ -84,8 +122,8 @@ const (
 
 var (
 	commonGates = map[featuregate.Feature]featuregate.FeatureSpec{
-		PriorityQueue:          {Default: true, PreRelease: featuregate.Beta},
-		ReconcilerRateLimiting: {Default: true, PreRelease: featuregate.Beta},
+		PriorityQueue:          {Default: true, PreRelease: featuregate.GA},
+		ReconcilerRateLimiting: {Default: true, PreRelease: featuregate.GA},
 	}
 
 	govmomiGates = map[featuregate.Feature]featuregate.FeatureSpec{
@@ -93,9 +131,11 @@ var (
 	}
 
 	supervisorGates = map[featuregate.Feature]featuregate.FeatureSpec{
-		NamespaceScopedZones: {Default: false, PreRelease: featuregate.Alpha},
-		NodeAutoPlacement:    {Default: false, PreRelease: featuregate.Alpha},
-		MultiNetworks:        {Default: false, PreRelease: featuregate.Alpha},
+		NamespaceScopedZones:      {Default: false, PreRelease: featuregate.Alpha},
+		NodeAutoPlacement:         {Default: false, PreRelease: featuregate.Alpha},
+		ClusterNetworkProvider:    {Default: false, PreRelease: featuregate.Alpha},
+		ExternallyManagedProvider: {Default: false, PreRelease: featuregate.Alpha},
+		MultiNetworks:             {Default: false, PreRelease: featuregate.Alpha},
 	}
 
 	supervisorVersionedGates = map[featuregate.Feature]featuregate.VersionedSpecs{
@@ -107,13 +147,24 @@ var (
 		// FeatureDependingOnV1alpha6: {
 		// 	{Version: toFeatureVersion(vmoprv1alpha6.GroupVersion.Version), Default: false, PreRelease: featuregate.Alpha},
 		// },
+		// Features depending on vm-operator v1alpha5.
 		InfrastructurePolicies: {
 			{Version: toFeatureVersion(vmoprv1alpha5.GroupVersion.Version), Default: false, PreRelease: featuregate.Alpha},
 		},
+		HostMaintenanceMode: {
+			{Version: toFeatureVersion(vmoprv1alpha5.GroupVersion.Version), Default: false, PreRelease: featuregate.Alpha},
+		},
+		VolumeControllerParameters: {
+			{Version: toFeatureVersion(vmoprv1alpha5.GroupVersion.Version), Default: false, PreRelease: featuregate.Alpha},
+		},
+		// Features depending on vm-operator v1alpha6.
 		IPv6DualStack: {
 			{Version: toFeatureVersion(vmoprv1alpha6.GroupVersion.Version), Default: false, PreRelease: featuregate.Alpha},
 		},
 		VLANSubinterface: {
+			{Version: toFeatureVersion(vmoprv1alpha6.GroupVersion.Version), Default: false, PreRelease: featuregate.Alpha},
+		},
+		WorkerStrictAntiAffinity: {
 			{Version: toFeatureVersion(vmoprv1alpha6.GroupVersion.Version), Default: false, PreRelease: featuregate.Alpha},
 		},
 	}

@@ -57,6 +57,19 @@ releases to fix CVEs and critical bugs if needed.
         * 📖 (:book:, documentation or proposals)
         * 🌱 (:seedling:, minor or other)
 
+### AI Guidance
+
+The project aligns to [Kubernetes AI guidance][Kubernetes AI guidance].
+
+- We want to hear from you in your own voice. Your opinion and your concrete use cases are unique, important and valuable for the Cluster API project maintainers and reviewers.
+- In most cases, AI generated "wall-of-text" are less helpful and effective than a few lines from you in your own voice.
+- Pull requests should follow [Kubernetes Best Practices for Faster Reviews][Kubernetes Best Practices for Faster Reviews], where possible you should keep your PRs simple and prefer smaller, focused, changes. This applies to all pull requests.
+- Please refrain from using AI tools to generate comments on pull requests and issues as per the [Kubernetes AI guidance][Kubernetes AI guidance].
+- When responding to review comments, you must do so without relying solely on AI tools.
+
+Great contributors use AI wisely to amplify their impact and reputation, but if your plan is to rely on AI only,
+most likely your PR will be closed in accordance to the [Kubernetes AI guidance][Kubernetes AI guidance].
+
 ## Dependency Licence Management
 
 Cluster API provider vSphere follows the [license policy of the CNCF](https://github.com/cncf/foundation/blob/main/policies-guidance/allowed-third-party-license-policy.md). This sets limits on which
@@ -120,3 +133,6 @@ The steps to add someone as an admin are:
 
 * Open PR to add Github username to **cluster-api-provider-vsphere-admins**
 to [kubernetes/org/config/kubernetes-sigs/sig-cluster-lifecycle/teams.yaml](https://github.com/kubernetes/org/blob/main/config/kubernetes-sigs/sig-cluster-lifecycle/teams.yaml)
+
+[Kubernetes AI guidance]: https://www.kubernetes.dev/docs/guide/pull-requests/#ai-guidance
+[Kubernetes Best Practices for Faster Reviews]: https://www.kubernetes.dev/docs/guide/pull-requests/#best-practices-for-faster-reviews

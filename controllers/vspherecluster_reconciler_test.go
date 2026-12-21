@@ -28,7 +28,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/conditions"
 	"sigs.k8s.io/cluster-api/util/patch"
@@ -37,6 +36,7 @@ import (
 
 	infrav1 "sigs.k8s.io/cluster-api-provider-vsphere/api/govmomi/v1beta2"
 	"sigs.k8s.io/cluster-api-provider-vsphere/internal/test/helpers/vcsim"
+	capvcontext "sigs.k8s.io/cluster-api-provider-vsphere/pkg/context"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/context/fake"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/identity"
 )
@@ -124,7 +124,7 @@ var _ = Describe("VIM based VSphere ClusterReconciler", func() {
 			By("setting the OwnerRef on the VSphereCluster")
 			Eventually(func() error {
 				ph, err := patch.NewHelper(instance, testEnv)
-				Expect(err).ShouldNot(HaveOccurred())
+				Expect(err).ToNot(HaveOccurred())
 				instance.OwnerReferences = append(instance.OwnerReferences, metav1.OwnerReference{
 					Kind:       "Cluster",
 					APIVersion: clusterv1.GroupVersion.String(),
@@ -223,9 +223,9 @@ var _ = Describe("VIM based VSphere ClusterReconciler", func() {
 			By("setting the OwnerRef on the VSphereCluster")
 			Eventually(func() bool {
 				ph, err := patch.NewHelper(instance, testEnv)
-				Expect(err).ShouldNot(HaveOccurred())
+				Expect(err).ToNot(HaveOccurred())
 				instance.OwnerReferences = append(instance.OwnerReferences, metav1.OwnerReference{Kind: "Cluster", APIVersion: clusterv1.GroupVersion.String(), Name: capiCluster.Name, UID: "blah"})
-				Expect(ph.Patch(ctx, instance, patch.WithStatusObservedGeneration{})).ShouldNot(HaveOccurred())
+				Expect(ph.Patch(ctx, instance, patch.WithStatusObservedGeneration{})).To(Succeed())
 				return true
 			}, timeout).Should(BeTrue())
 
@@ -277,7 +277,7 @@ var _ = Describe("VIM based VSphere ClusterReconciler", func() {
 					Kind:       "Cluster",
 					Name:       capiCluster.Name,
 					UID:        capiCluster.UID,
-					Controller: ptr.To(true),
+					Controller: new(true),
 				}},
 			},
 			Spec: infrav1.VSphereClusterSpec{
@@ -386,7 +386,7 @@ var _ = Describe("VIM based VSphere ClusterReconciler", func() {
 				Spec: infrav1.VSphereDeploymentZoneSpec{
 					Server:        testEnv.Simulator.ServerURL().Host,
 					FailureDomain: "fd-one",
-					ControlPlane:  ptr.To(true),
+					ControlPlane:  new(true),
 				},
 				Status: infrav1.VSphereDeploymentZoneStatus{},
 			}
@@ -433,8 +433,8 @@ var _ = Describe("VIM based VSphere ClusterReconciler", func() {
 			By("Setting the status of the Deployment Zone to true")
 			Eventually(func() error {
 				ph, err := patch.NewHelper(zoneOne, testEnv)
-				Expect(err).ShouldNot(HaveOccurred())
-				zoneOne.Status.Ready = ptr.To(true)
+				Expect(err).ToNot(HaveOccurred())
+				zoneOne.Status.Ready = new(true)
 				return ph.Patch(ctx, zoneOne, patch.WithStatusObservedGeneration{})
 			}, timeout).Should(Succeed())
 
@@ -451,8 +451,8 @@ var _ = Describe("VIM based VSphere ClusterReconciler", func() {
 				By("Setting the status of the Deployment Zone to true")
 				Eventually(func() error {
 					ph, err := patch.NewHelper(zoneOne, testEnv)
-					Expect(err).ShouldNot(HaveOccurred())
-					zoneOne.Status.Ready = ptr.To(true)
+					Expect(err).ToNot(HaveOccurred())
+					zoneOne.Status.Ready = new(true)
 					return ph.Patch(ctx, zoneOne, patch.WithStatusObservedGeneration{})
 				}, timeout).Should(Succeed())
 			})
@@ -481,6 +481,88 @@ var _ = Describe("VIM based VSphere ClusterReconciler", func() {
 	})
 })
 
+func TestClusterReconciler_ReconcileDelete_SecretOwnership(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		owner     *metav1.OwnerReference
+		wantError bool
+	}{
+		{
+			name:      "secret has no owner",
+			wantError: true,
+		},
+		{
+			name: "secret is owned by another VSphereCluster",
+			owner: &metav1.OwnerReference{
+				APIVersion: infrav1.GroupVersion.String(),
+				Kind:       "VSphereCluster",
+				Name:       "another-cluster",
+				UID:        "another-cluster-uid",
+			},
+			wantError: true,
+		},
+		{
+			name: "secret is owned by the VSphereCluster",
+			owner: &metav1.OwnerReference{
+				APIVersion: infrav1.GroupVersion.String(),
+				Kind:       "VSphereCluster",
+				Name:       "cluster",
+				UID:        "cluster-uid",
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "credentials",
+					Namespace:  "default",
+					Finalizers: []string{infrav1.SecretIdentitySetFinalizer},
+				},
+			}
+			if tt.owner != nil {
+				secret.OwnerReferences = []metav1.OwnerReference{*tt.owner}
+			}
+			controllerManagerContext := fake.NewControllerManagerContext(secret)
+			clusterCtx := &capvcontext.ClusterContext{
+				VSphereCluster: &infrav1.VSphereCluster{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:       "cluster",
+						Namespace:  secret.Namespace,
+						UID:        "cluster-uid",
+						Finalizers: []string{infrav1.ClusterFinalizer},
+					},
+					Spec: infrav1.VSphereClusterSpec{
+						DisableClusterModule: new(true),
+						IdentityRef: infrav1.VSphereIdentityReference{
+							Kind: infrav1.SecretKind,
+							Name: secret.Name,
+						},
+					},
+				},
+			}
+			r := clusterReconciler{Client: controllerManagerContext.Client}
+			secretKey := client.ObjectKeyFromObject(secret)
+			g.Expect(r.Client.Get(ctx, secretKey, secret)).To(Succeed())
+			originalSecret := secret.DeepCopy()
+
+			result, err := r.reconcileDelete(ctx, clusterCtx)
+			g.Expect(result).To(BeZero())
+			if tt.wantError {
+				g.Expect(err).To(MatchError("failed to delete Secret default/credentials: VSphereCluster default/cluster does not own the secret"))
+				g.Expect(r.Client.Get(ctx, secretKey, secret)).To(Succeed())
+				g.Expect(secret).To(Equal(originalSecret))
+				g.Expect(ctrlutil.ContainsFinalizer(clusterCtx.VSphereCluster, infrav1.ClusterFinalizer)).To(BeTrue())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(apierrors.IsNotFound(r.Client.Get(ctx, secretKey, secret))).To(BeTrue())
+				g.Expect(ctrlutil.ContainsFinalizer(clusterCtx.VSphereCluster, infrav1.ClusterFinalizer)).To(BeFalse())
+			}
+		})
+	}
+}
+
 func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 	server := "vcenter123.foo.com"
 
@@ -503,8 +585,8 @@ func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 				name:       "with all deployment zone statuses as ready",
 				reconciled: true,
 				initObjs: []client.Object{
-					deploymentZone(server, "zone-1", ptr.To(false), ptr.To(true)),
-					deploymentZone(server, "zone-2", ptr.To(true), ptr.To(true)),
+					deploymentZone(server, "zone-1", new(false), new(true)),
+					deploymentZone(server, "zone-2", new(true), new(true)),
 				},
 				assert: func(vsphereCluster *infrav1.VSphereCluster) {
 					g.Expect(conditions.IsTrue(vsphereCluster, infrav1.VSphereClusterFailureDomainsReadyCondition)).To(BeFalse())
@@ -513,8 +595,6 @@ func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 		}
 
 		for _, tt := range tests {
-			// Looks odd, but need to reinit test variable
-			tt := tt
 			t.Run(tt.name, func(t *testing.T) {
 				g := NewWithT(t)
 				controllerManagerContext := fake.NewControllerManagerContext(tt.initObjs...)
@@ -551,8 +631,8 @@ func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 			{
 				name: "with deployment zone status not reported",
 				initObjs: []client.Object{
-					deploymentZone(server, "zone-1", ptr.To(false), nil),
-					deploymentZone(server, "zone-2", ptr.To(true), ptr.To(false)),
+					deploymentZone(server, "zone-1", new(false), nil),
+					deploymentZone(server, "zone-2", new(true), new(false)),
 				},
 				assert: func(vsphereCluster *infrav1.VSphereCluster) {
 					g.Expect(conditions.IsFalse(vsphereCluster, infrav1.VSphereClusterFailureDomainsReadyCondition)).To(BeTrue())
@@ -563,8 +643,8 @@ func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 				name:       "with some deployment zones statuses as not ready",
 				reconciled: true,
 				initObjs: []client.Object{
-					deploymentZone(server, "zone-1", ptr.To(false), ptr.To(false)),
-					deploymentZone(server, "zone-2", ptr.To(true), ptr.To(true)),
+					deploymentZone(server, "zone-1", new(false), new(false)),
+					deploymentZone(server, "zone-2", new(true), new(true)),
 				},
 				assert: func(vsphereCluster *infrav1.VSphereCluster) {
 					g.Expect(conditions.IsFalse(vsphereCluster, infrav1.VSphereClusterFailureDomainsReadyCondition)).To(BeTrue())
@@ -575,8 +655,8 @@ func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 				name:       "with all deployment zone statuses as ready",
 				reconciled: true,
 				initObjs: []client.Object{
-					deploymentZone(server, "zone-1", ptr.To(false), ptr.To(true)),
-					deploymentZone(server, "zone-2", ptr.To(true), ptr.To(true)),
+					deploymentZone(server, "zone-1", new(false), new(true)),
+					deploymentZone(server, "zone-2", new(true), new(true)),
 				},
 				assert: func(vsphereCluster *infrav1.VSphereCluster) {
 					g.Expect(conditions.IsTrue(vsphereCluster, infrav1.VSphereClusterFailureDomainsReadyCondition)).To(BeTrue())
@@ -585,8 +665,6 @@ func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 		}
 
 		for _, tt := range tests {
-			// Looks odd, but need to reinit test variable
-			tt := tt
 			t.Run(tt.name, func(t *testing.T) {
 				g := NewWithT(t)
 				controllerManagerContext := fake.NewControllerManagerContext(tt.initObjs...)
@@ -609,17 +687,17 @@ func TestClusterReconciler_ReconcileDeploymentZones(t *testing.T) {
 	t.Run("with zone selectors", func(t *testing.T) {
 		g := NewWithT(t)
 
-		zoneOne := deploymentZone(server, "zone-1", ptr.To(false), ptr.To(true))
+		zoneOne := deploymentZone(server, "zone-1", new(false), new(true))
 		zoneOne.Labels = map[string]string{
 			"zone":       "rack-one",
 			"datacenter": "ohio",
 		}
-		zoneTwo := deploymentZone(server, "zone-2", ptr.To(false), ptr.To(true))
+		zoneTwo := deploymentZone(server, "zone-2", new(false), new(true))
 		zoneTwo.Labels = map[string]string{
 			"zone":       "rack-two",
 			"datacenter": "ohio",
 		}
-		zoneThree := deploymentZone(server, "zone-3", ptr.To(false), ptr.To(true))
+		zoneThree := deploymentZone(server, "zone-3", new(false), new(true))
 		zoneThree.Labels = map[string]string{
 			"datacenter": "oregon",
 		}

@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,12 +67,8 @@ func LoadE2EConfig(ctx context.Context, configPath string, configOverridesPath, 
 		configOverrides := &configOverrides{}
 		Expect(yaml.Unmarshal(configData, configOverrides)).To(Succeed(), "Failed to convert e2e config overrides to yaml")
 
-		for k, v := range configOverrides.Variables {
-			config.Variables[k] = v
-		}
-		for k, v := range configOverrides.Intervals {
-			config.Intervals[k] = v
-		}
+		maps.Copy(config.Variables, configOverrides.Variables)
+		maps.Copy(config.Intervals, configOverrides.Intervals)
 	}
 
 	if testTarget == "vcenter" {
@@ -216,7 +213,7 @@ func InitBootstrapCluster(ctx context.Context, bootstrapClusterProxy framework.C
 	runtimeExtensions := []string{}
 	for _, runtimeExtension := range config.RuntimeExtensionProviders() {
 		if runtimeExtension == "vm-operator" {
-			Expect(vmoperator.ReconcileCapabilities(ctx, bootstrapClusterProxy.GetClient(), config.GetVariableOrEmpty("VM_OPERATOR_API_VERSION"))).Should(Succeed())
+			Expect(vmoperator.ReconcileCapabilities(ctx, bootstrapClusterProxy.GetClient(), config.GetVariableOrEmpty("VM_OPERATOR_API_VERSION"))).To(Succeed())
 			if config.HasVariable("VM_OPERATOR_VERSION") {
 				// Note: VM_OPERATOR_VERSION is a major.minor.patch version.
 				// In order to make this value similar to CAPI/provider versions, as required by clusterctl, add the v prefix.

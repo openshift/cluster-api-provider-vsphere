@@ -19,6 +19,7 @@ package vcenter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -33,7 +34,6 @@ import (
 	"github.com/vmware/govmomi/vim25/mo"
 	"github.com/vmware/govmomi/vim25/types"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/utils/ptr"
 	bootstrapv1 "sigs.k8s.io/cluster-api/api/bootstrap/kubeadm/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -171,10 +171,7 @@ func Clone(ctx context.Context, vmCtx *capvcontext.VMContext, bootstrapData []by
 
 	deviceSpecs = append(deviceSpecs, networkSpecs...)
 
-	numCPUs := vmCtx.VSphereVM.Spec.NumCPUs
-	if numCPUs < 2 {
-		numCPUs = 2
-	}
+	numCPUs := max(vmCtx.VSphereVM.Spec.NumCPUs, 2)
 	numCoresPerSocket := vmCtx.VSphereVM.Spec.NumCoresPerSocket
 
 	memMiB := vmCtx.VSphereVM.Spec.MemoryMiB
@@ -202,8 +199,8 @@ func Clone(ctx context.Context, vmCtx *capvcontext.VMContext, bootstrapData []by
 		},
 		Location: types.VirtualMachineRelocateSpec{
 			DiskMoveType: string(diskMoveType),
-			Folder:       types.NewReference(folder.Reference()),
-			Pool:         types.NewReference(pool.Reference()),
+			Folder:       new(folder.Reference()),
+			Pool:         new(pool.Reference()),
 		},
 		// This is implicit, but making it explicit as it is important to not
 		// power the VM on before its virtual hardware is created and the MAC
@@ -218,20 +215,20 @@ func Clone(ctx context.Context, vmCtx *capvcontext.VMContext, bootstrapData []by
 		cpuAllocation := types.ResourceAllocationInfo{}
 		if !vmCtx.VSphereVM.Spec.Resources.Requests.CPU.IsZero() {
 			cpuReservationMhz := convertQuantityToMhz(vmCtx.VSphereVM.Spec.Resources.Requests.CPU)
-			cpuAllocation.Reservation = ptr.To(cpuReservationMhz)
+			cpuAllocation.Reservation = new(cpuReservationMhz)
 		}
 		if !vmCtx.VSphereVM.Spec.Resources.Limits.CPU.IsZero() {
 			cpuLimitMhz := convertQuantityToMhz(vmCtx.VSphereVM.Spec.Resources.Limits.CPU)
-			cpuAllocation.Limit = ptr.To(cpuLimitMhz)
+			cpuAllocation.Limit = new(cpuLimitMhz)
 		}
 		if vmCtx.VSphereVM.Spec.Resources.Shares.CPU > 0 {
 			cpuShares := types.SharesInfo{
 				Shares: vmCtx.VSphereVM.Spec.Resources.Shares.CPU,
 				Level:  types.SharesLevelCustom,
 			}
-			cpuAllocation.Shares = ptr.To(cpuShares)
+			cpuAllocation.Shares = new(cpuShares)
 		}
-		spec.Config.CpuAllocation = ptr.To(cpuAllocation)
+		spec.Config.CpuAllocation = new(cpuAllocation)
 	}
 
 	// Set memory reservations, limits and shares if specified
@@ -239,27 +236,27 @@ func Clone(ctx context.Context, vmCtx *capvcontext.VMContext, bootstrapData []by
 		memoryAllocation := types.ResourceAllocationInfo{}
 		if !vmCtx.VSphereVM.Spec.Resources.Requests.Memory.IsZero() {
 			memoryReservationMiB := convertQuantityToMiB(vmCtx.VSphereVM.Spec.Resources.Requests.Memory)
-			memoryAllocation.Reservation = ptr.To(memoryReservationMiB)
+			memoryAllocation.Reservation = new(memoryReservationMiB)
 		}
 		if !vmCtx.VSphereVM.Spec.Resources.Limits.Memory.IsZero() {
 			memoryLimitMiB := convertQuantityToMiB(vmCtx.VSphereVM.Spec.Resources.Limits.Memory)
-			memoryAllocation.Limit = ptr.To(memoryLimitMiB)
+			memoryAllocation.Limit = new(memoryLimitMiB)
 		}
 		if vmCtx.VSphereVM.Spec.Resources.Shares.Memory > 0 {
 			memoryShares := types.SharesInfo{
 				Shares: vmCtx.VSphereVM.Spec.Resources.Shares.Memory,
 				Level:  types.SharesLevelCustom,
 			}
-			memoryAllocation.Shares = ptr.To(memoryShares)
+			memoryAllocation.Shares = new(memoryShares)
 		}
-		spec.Config.MemoryAllocation = ptr.To(memoryAllocation)
+		spec.Config.MemoryAllocation = new(memoryAllocation)
 	}
 
 	// For PCI devices, the memory for the VM needs to be reserved
 	// We can replace this once we have another way of reserving memory option
 	// exposed via the API types.
 	if len(vmCtx.VSphereVM.Spec.PciDevices) > 0 {
-		spec.Config.MemoryReservationLockedToMax = ptr.To(true)
+		spec.Config.MemoryReservationLockedToMax = new(true)
 	}
 
 	var datastoreRef *types.ManagedObjectReference
@@ -268,7 +265,7 @@ func Clone(ctx context.Context, vmCtx *capvcontext.VMContext, bootstrapData []by
 		if err != nil {
 			return pkgerrors.Wrapf(err, "unable to get datastore %s for %q", vmCtx.VSphereVM.Spec.Datastore, vmCtx)
 		}
-		datastoreRef = types.NewReference(datastore.Reference())
+		datastoreRef = new(datastore.Reference())
 		spec.Location.Datastore = datastoreRef
 	}
 
@@ -356,7 +353,7 @@ func Clone(ctx context.Context, vmCtx *capvcontext.VMContext, bootstrapData []by
 		if err != nil {
 			return pkgerrors.Wrapf(err, "unable to get default datastore for %q", vmCtx)
 		}
-		datastoreRef = types.NewReference(datastore.Reference())
+		datastoreRef = new(datastore.Reference())
 	}
 
 	disks := devices.SelectByType((*types.VirtualDisk)(nil))
@@ -542,12 +539,12 @@ func createDataDisks(ctx context.Context, dataDiskDefs []infrav1.VSphereDisk, de
 		// Set provisioning type for the new data disk.
 		switch dataDisk.ProvisioningMode {
 		case infrav1.ThinProvisioningMode:
-			backing.ThinProvisioned = types.NewBool(true)
+			backing.ThinProvisioned = new(true)
 		case infrav1.ThickProvisioningMode:
-			backing.ThinProvisioned = types.NewBool(false)
+			backing.ThinProvisioned = new(false)
 		case infrav1.EagerlyZeroedProvisioningMode:
-			backing.ThinProvisioned = types.NewBool(false)
-			backing.EagerlyScrub = types.NewBool(true)
+			backing.ThinProvisioned = new(false)
+			backing.EagerlyScrub = new(true)
 		default:
 			log.V(2).Info("No provisioning type detected. Leaving configuration empty.")
 		}
@@ -608,7 +605,11 @@ func newUnitNumberAssigner(controller types.BaseVirtualController, existingDevic
 
 	// SCSIControllers also use a unit.
 	if scsiController, ok := controller.(types.BaseVirtualSCSIController); ok {
-		used[scsiController.GetVirtualSCSIController().ScsiCtlrUnitNumber] = true
+		unitNumber := scsiController.GetVirtualSCSIController().ScsiCtlrUnitNumber
+		if unitNumber < 0 || unitNumber >= maxUnitNumber {
+			return nil, pkgerrors.Errorf("invalid unit number %d (< 0 or >= %d)", unitNumber, maxUnitNumber)
+		}
+		used[unitNumber] = true
 	}
 	controllerKey := controller.GetVirtualController().Key
 
@@ -616,6 +617,9 @@ func newUnitNumberAssigner(controller types.BaseVirtualController, existingDevic
 	for _, device := range existingDevices {
 		d := device.GetVirtualDevice()
 		if d.ControllerKey == controllerKey && d.UnitNumber != nil {
+			if *d.UnitNumber < 0 || *d.UnitNumber >= maxUnitNumber {
+				return nil, pkgerrors.Errorf("invalid unit number %d (< 0 or >= %d)", *d.UnitNumber, maxUnitNumber)
+			}
 			used[*d.UnitNumber] = true
 		}
 	}
@@ -626,7 +630,7 @@ func newUnitNumberAssigner(controller types.BaseVirtualController, existingDevic
 
 func (a *unitNumberAssigner) assign() (int32, error) {
 	if int(a.offset) > len(a.used) {
-		return -1, fmt.Errorf("all unit numbers are already in-use")
+		return -1, errors.New("all unit numbers are already in-use")
 	}
 	for i, isInUse := range a.used[a.offset:] {
 		unit := int32(i) + a.offset
@@ -636,7 +640,7 @@ func (a *unitNumberAssigner) assign() (int32, error) {
 			return unit, nil
 		}
 	}
-	return -1, fmt.Errorf("all unit numbers are already in-use")
+	return -1, errors.New("all unit numbers are already in-use")
 }
 
 const ethCardType = "vmxnet3"

@@ -216,6 +216,11 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	if testTarget == VCSimTestTarget {
 		createVCSimServer(bootstrapClusterProxy)
 	}
+	if testTarget == VCenterTestTarget {
+		watchCtx, cancelWatch := context.WithCancel(ctx)
+		DeferCleanup(cancelWatch)
+		go watchCPIAndCSILogs(watchCtx, bootstrapClusterProxy, artifactFolder)
+	}
 
 	By("Getting AddressClaim labels")
 	ipClaimLabels := vsphereip.GetIPAddressClaimLabels()
@@ -283,7 +288,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	}
 
 	ipClaimLabels := map[string]string{}
-	for _, s := range strings.Split(ipClaimLabelsRaw, ";") {
+	for s := range strings.SplitSeq(ipClaimLabelsRaw, ";") {
 		splittedLabel := strings.Split(s, "=")
 		Expect(splittedLabel).To(HaveLen(2))
 

@@ -33,7 +33,6 @@ import (
 	"k8s.io/client-go/rest"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -185,7 +184,7 @@ func deployCAPIMachine(namespace string, cluster *clusterv1.Cluster, k8sClient c
 		},
 		Spec: clusterv1.MachineSpec{
 			ClusterName: cluster.Name,
-			Bootstrap:   clusterv1.Bootstrap{DataSecretName: ptr.To("data")},
+			Bootstrap:   clusterv1.Bootstrap{DataSecretName: new("data")},
 			InfrastructureRef: clusterv1.ContractVersionedObjectReference{
 				Kind:     "VSphereMachine",
 				Name:     name, // We know that the infra machine is going to be called like the machine.
@@ -234,7 +233,7 @@ func getManager(cfg *rest.Config, networkProvider string, withWebhooks bool) man
 	opts := manager.Options{
 		Options: ctrlmgr.Options{
 			Controller: config.Controller{
-				UsePriorityQueue: ptr.To[bool](feature.Gates.Enabled(feature.PriorityQueue)),
+				UsePriorityQueue: new(feature.Gates.Enabled(feature.PriorityQueue)),
 			},
 			Scheme: localScheme,
 			NewCache: func(config *rest.Config, opts cache.Options) (cache.Cache, error) {
@@ -261,24 +260,29 @@ func getManager(cfg *rest.Config, networkProvider string, withWebhooks bool) man
 		)
 	}
 
-	controllerOpts := controller.Options{MaxConcurrentReconciles: 10, SkipNameValidation: ptr.To(true)}
+	controllerOpts := controller.Options{MaxConcurrentReconciles: 10, SkipNameValidation: new(true)}
 
 	opts.AddToManager = func(ctx context.Context, controllerCtx *capvcontext.ControllerManagerContext, mgr ctrlmgr.Manager) error {
-		if err := controllers.AddClusterControllerToManager(ctx, controllerCtx, mgr, true, controllerOpts); err != nil {
+		networkProviderFactory, err := manager.NewStaticNetworkProviderFactory(ctx, controllerCtx.Client, controllerCtx.NetworkProvider)
+		if err != nil {
+			return err
+		}
+
+		if err := controllers.AddClusterControllerToManager(ctx, controllerCtx, mgr, true, controllerOpts, networkProviderFactory); err != nil {
 			return err
 		}
 
 		if withWebhooks {
-			if err := (&vmwarewebhooks.VSphereMachineTemplate{}).SetupWebhookWithManager(mgr); err != nil {
+			if err := (&vmwarewebhooks.VSphereMachineTemplate{Client: mgr.GetClient(), NetworkProviderFactory: networkProviderFactory}).SetupWebhookWithManager(mgr); err != nil {
 				return err
 			}
-			if err := (&vmwarewebhooks.VSphereMachine{}).SetupWebhookWithManager(mgr); err != nil {
+			if err := (&vmwarewebhooks.VSphereMachine{Client: mgr.GetClient(), NetworkProviderFactory: networkProviderFactory}).SetupWebhookWithManager(mgr); err != nil {
 				return err
 			}
-			if err := (&vmwarewebhooks.VSphereCluster{}).SetupWebhookWithManager(mgr); err != nil {
+			if err := (&vmwarewebhooks.VSphereCluster{NetworkProviderFactory: networkProviderFactory}).SetupWebhookWithManager(mgr); err != nil {
 				return err
 			}
-			if err := (&vmwarewebhooks.VSphereClusterTemplate{}).SetupWebhookWithManager(mgr); err != nil {
+			if err := (&vmwarewebhooks.VSphereClusterTemplate{NetworkProviderFactory: networkProviderFactory}).SetupWebhookWithManager(mgr); err != nil {
 				return err
 			}
 			if err := (&vmwarewebhooks.ProviderServiceAccount{}).SetupWebhookWithManager(mgr); err != nil {
@@ -289,7 +293,7 @@ func getManager(cfg *rest.Config, networkProvider string, withWebhooks bool) man
 			return err
 		}
 
-		return controllers.AddMachineControllerToManager(ctx, controllerCtx, mgr, true, controllerOpts)
+		return controllers.AddMachineControllerToManager(ctx, controllerCtx, mgr, true, controllerOpts, networkProviderFactory)
 	}
 
 	mgr, err := manager.New(ctx, opts)
@@ -341,14 +345,13 @@ func waitForWebhooks() {
 	}
 }
 
-func prepareClient(isLoadBalanced bool) (cli client.Client, cancelation context.CancelFunc) {
+func prepareClient(isLoadBalanced bool) (client.Client, context.CancelFunc) {
 	networkProvider := ""
 	if isLoadBalanced {
 		networkProvider = manager.DummyLBNetworkProvider
 	}
 
-	cli, cancelation = initManagerAndBuildClient(networkProvider, false)
-	return
+	return initManagerAndBuildClient(networkProvider, false)
 }
 
 var _ = Describe("Reconciliation tests", func() {
@@ -521,7 +524,7 @@ var _ = Describe("Reconciliation tests", func() {
 				},
 				Spec: clusterv1.MachineSpec{
 					ClusterName: "crud",
-					Bootstrap:   clusterv1.Bootstrap{DataSecretName: ptr.To("data")},
+					Bootstrap:   clusterv1.Bootstrap{DataSecretName: new("data")},
 					InfrastructureRef: clusterv1.ContractVersionedObjectReference{
 						Kind:     "VSphereMachine",
 						Name:     name, // We know that the infra machine is going to be called like the machine.
@@ -700,7 +703,7 @@ var _ = Describe("Reconciliation tests", func() {
 			// NOTE: use vm-operator native types for testing (the reconciler uses the internal hub version).
 			newVM := &vmoprv1alpha5.VirtualMachine{}
 			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, machineKey, newVM)).Should(Succeed())
+				g.Expect(k8sClient.Get(ctx, machineKey, newVM)).To(Succeed())
 			}, time.Second*10).Should(Succeed())
 
 			By("Modifying the VM to simulate it having been created")

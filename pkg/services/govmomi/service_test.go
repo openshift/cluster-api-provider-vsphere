@@ -22,11 +22,13 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/find"
 	"github.com/vmware/govmomi/object"
 	pbmsimulator "github.com/vmware/govmomi/pbm/simulator"
 	"github.com/vmware/govmomi/simulator"
 	"github.com/vmware/govmomi/vim25"
+	"github.com/vmware/govmomi/vim25/mo"
 	"github.com/vmware/govmomi/vim25/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -34,6 +36,7 @@ import (
 
 	infrav1 "sigs.k8s.io/cluster-api-provider-vsphere/api/govmomi/v1beta2"
 	capvcontext "sigs.k8s.io/cluster-api-provider-vsphere/pkg/context"
+	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/services"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/session"
 )
 
@@ -46,6 +49,133 @@ func emptyVirtualMachineContext() *virtualMachineContext {
 		VMContext: capvcontext.VMContext{
 			ControllerManagerContext: &capvcontext.ControllerManagerContext{},
 		},
+	}
+}
+
+func Test_reconcileClearBootstrapUserData(t *testing.T) {
+	guestNetwork := []infrav1.NetworkStatus{{IPAddrs: []string{"192.0.2.1"}}}
+	tests := []struct {
+		name        string
+		network     []infrav1.NetworkStatus
+		extraConfig map[string]string
+		wantClear   bool
+	}{
+		{
+			name: "no network status preserves bootstrap data",
+			extraConfig: map[string]string{
+				guestInfoCloudInitData: "cloud-init-data",
+				guestInfoIgnitionData:  "ignition-data",
+			},
+		},
+		{
+			name:    "network without guest IP preserves bootstrap data",
+			network: []infrav1.NetworkStatus{{}},
+			extraConfig: map[string]string{
+				guestInfoCloudInitData: "cloud-init-data",
+				guestInfoIgnitionData:  "ignition-data",
+			},
+		},
+		{
+			name:        "guest IP clears cloud-init data",
+			network:     guestNetwork,
+			extraConfig: map[string]string{guestInfoCloudInitData: "cloud-init-data"},
+			wantClear:   true,
+		},
+		{
+			name:        "guest IP clears Ignition data",
+			network:     guestNetwork,
+			extraConfig: map[string]string{guestInfoIgnitionData: "ignition-data"},
+			wantClear:   true,
+		},
+		{
+			name:    "guest IP on a later network device clears both payloads",
+			network: []infrav1.NetworkStatus{{}, {IPAddrs: []string{"2001:db8::1"}}},
+			extraConfig: map[string]string{
+				guestInfoCloudInitData: "cloud-init-data",
+				guestInfoIgnitionData:  "ignition-data",
+			},
+			wantClear: true,
+		},
+		{
+			name:    "absent bootstrap data does not create a task",
+			network: guestNetwork,
+		},
+		{
+			name:    "empty bootstrap data does not create a task",
+			network: guestNetwork,
+			extraConfig: map[string]string{
+				guestInfoCloudInitData: "",
+				guestInfoIgnitionData:  "",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			simulator.Run(func(ctx context.Context, c *vim25.Client) error {
+				vm, err := find.NewFinder(c).VirtualMachine(ctx, "DC0_H0_VM0")
+				g.Expect(err).ToNot(HaveOccurred())
+
+				extraConfig := []types.BaseOptionValue{
+					&types.OptionValue{Key: guestInfoKeyMetadata, Value: "metadata"},
+					&types.OptionValue{Key: "guestinfo.userdata.encoding", Value: "base64"},
+					&types.OptionValue{Key: "guestinfo.ignition.config.data.encoding", Value: "base64"},
+					&types.OptionValue{Key: "unrelated", Value: "preserve-me"},
+				}
+				for key, value := range tt.extraConfig {
+					extraConfig = append(extraConfig, &types.OptionValue{Key: key, Value: value})
+				}
+				task, err := vm.Reconfigure(ctx, types.VirtualMachineConfigSpec{ExtraConfig: extraConfig})
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(task.Wait(ctx)).To(Succeed())
+
+				getExtraConfig := func() map[string]any {
+					var obj mo.VirtualMachine
+					g.Expect(vm.Properties(ctx, vm.Reference(), []string{"config.extraConfig"}, &obj)).To(Succeed())
+					config := map[string]any{}
+					for _, ec := range obj.Config.ExtraConfig {
+						opt := ec.GetOptionValue()
+						config[opt.Key] = opt.Value
+					}
+					return config
+				}
+				wantExtraConfig := getExtraConfig()
+				if tt.wantClear {
+					// Setting an existing extraConfig key to an empty string removes it.
+					delete(wantExtraConfig, guestInfoCloudInitData)
+					delete(wantExtraConfig, guestInfoIgnitionData)
+				}
+
+				vmCtx := emptyVirtualMachineContext()
+				vmCtx.Session = &session.Session{Client: &govmomi.Client{Client: c}}
+				vmCtx.VSphereVM = &infrav1.VSphereVM{}
+				vmCtx.Obj = vm
+				vmCtx.Ref = vm.Reference()
+				vmCtx.State = &services.VirtualMachine{Network: tt.network}
+				vms := &VMService{}
+
+				g.Expect(vms.reconcileClearBootstrapUserData(ctx, vmCtx)).To(Succeed())
+				if tt.wantClear {
+					g.Expect(vmCtx.VSphereVM.Status.TaskRef).ToNot(BeEmpty())
+					task := object.NewTask(c, types.ManagedObjectReference{
+						Type:  morefTypeTask,
+						Value: vmCtx.VSphereVM.Status.TaskRef,
+					})
+					g.Expect(task.Wait(ctx)).To(Succeed())
+				} else {
+					g.Expect(vmCtx.VSphereVM.Status.TaskRef).To(BeEmpty())
+				}
+				g.Expect(getExtraConfig()).To(Equal(wantExtraConfig))
+
+				// Once the clearing task completes, another reconcile should be a no-op.
+				vmCtx.VSphereVM.Status.TaskRef = ""
+				g.Expect(vms.reconcileClearBootstrapUserData(ctx, vmCtx)).To(Succeed())
+				g.Expect(vmCtx.VSphereVM.Status.TaskRef).To(BeEmpty())
+				g.Expect(getExtraConfig()).To(Equal(wantExtraConfig))
+				return nil
+			})
+		})
 	}
 }
 
@@ -88,7 +218,7 @@ func Test_reconcilePCIDevices(t *testing.T) {
 				},
 			}
 
-			g.Expect(vms.reconcilePCIDevices(ctx, vmCtx)).ToNot(HaveOccurred())
+			g.Expect(vms.reconcilePCIDevices(ctx, vmCtx)).To(Succeed())
 
 			// get the VM's virtual device list
 			devices, err := vm.Device(ctx)
@@ -128,7 +258,7 @@ func Test_ReconcileStoragePolicy(t *testing.T) {
 				VirtualMachineCloneSpec: infrav1.VirtualMachineCloneSpec{},
 			},
 		}
-		g.Expect(vms.reconcileStoragePolicy(context.Background(), vmCtx)).ToNot(HaveOccurred())
+		g.Expect(vms.reconcileStoragePolicy(context.Background(), vmCtx)).To(Succeed())
 		g.Expect(vmCtx.VSphereVM.Status.TaskRef).To(BeEmpty())
 	})
 
@@ -171,7 +301,7 @@ func Test_ReconcileStoragePolicy(t *testing.T) {
 		model, err := storagePolicyModel()
 		g.Expect(err).ToNot(HaveOccurred())
 
-		simulator.Run(func(ctx context.Context, c *vim25.Client) error {
+		simulator.Run(func(ctx context.Context, c *vim25.Client) error { //nolint:unparam // library is not under our control so can't fix "result 0 (error) is always nil"
 			authSession, err := getAuthSession(ctx, model.Service.Listen.Host)
 			g.Expect(err).ToNot(HaveOccurred())
 			vmCtx.Session = authSession
@@ -194,6 +324,78 @@ func Test_ReconcileStoragePolicy(t *testing.T) {
 			g.Expect(err).ToNot(HaveOccurred())
 			return nil
 		}, model)
+	})
+}
+
+func Test_DestroyVM(t *testing.T) {
+	// A VM whose datastore is inaccessible is not returned by the BIOS UUID lookup,
+	// this is simulated by using a BIOS UUID that does not match any VM.
+	const unknownBiosUUID = "00000000-0000-0000-0000-000000000000"
+
+	// vmRefFunc returns the VSphereVM's status.vmRef for the given simulator.
+	destroyVM := func(t *testing.T, vmRefFunc func(ctx context.Context, model *simulator.Model, c *vim25.Client) string) (services.VirtualMachine, error) {
+		t.Helper()
+		g := NewWithT(t)
+		model := simulator.VPX()
+		g.Expect(model.Create()).To(Succeed())
+		defer model.Remove()
+
+		var vm services.VirtualMachine
+		var destroyErr error
+		simulator.Run(func(ctx context.Context, c *vim25.Client) error {
+			authSession, err := getAuthSession(ctx, model.Service.Listen.Host)
+			g.Expect(err).ToNot(HaveOccurred())
+			vmCtx := &capvcontext.VMContext{
+				Session: authSession,
+				VSphereVM: &infrav1.VSphereVM{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "vsphereVM1",
+						Namespace: "my-namespace",
+					},
+					Spec: infrav1.VSphereVMSpec{
+						BiosUUID: unknownBiosUUID,
+					},
+					Status: infrav1.VSphereVMStatus{
+						VMRef: vmRefFunc(ctx, model, c),
+					},
+				},
+			}
+			_, vm, destroyErr = (&VMService{}).DestroyVM(ctx, vmCtx)
+			return nil
+		}, model)
+		return vm, destroyErr
+	}
+
+	t.Run("when VM is not found by bios uuid but still exists by vmRef should not report it as not found", func(t *testing.T) {
+		g := NewWithT(t)
+		vm, err := destroyVM(t, func(ctx context.Context, model *simulator.Model, c *vim25.Client) string {
+			vm, err := find.NewFinder(c).VirtualMachine(ctx, "DC0_H0_VM0")
+			g.Expect(err).ToNot(HaveOccurred())
+			simVM := model.Map().Get(vm.Reference()).(*simulator.VirtualMachine)
+			simVM.Summary.Runtime.ConnectionState = types.VirtualMachineConnectionStateInaccessible
+			return vm.Reference().String()
+		})
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring("inaccessible"))
+		g.Expect(vm.State).ToNot(Equal(services.VirtualMachineStateNotFound))
+	})
+
+	t.Run("when VM is not found by bios uuid nor by vmRef should report it as not found", func(t *testing.T) {
+		g := NewWithT(t)
+		vm, err := destroyVM(t, func(context.Context, *simulator.Model, *vim25.Client) string {
+			return "VirtualMachine:vm-does-not-exist"
+		})
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(vm.State).To(Equal(services.VirtualMachineStateNotFound))
+	})
+
+	t.Run("when VM is not found by bios uuid and has no vmRef should report it as not found", func(t *testing.T) {
+		g := NewWithT(t)
+		vm, err := destroyVM(t, func(context.Context, *simulator.Model, *vim25.Client) string {
+			return ""
+		})
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(vm.State).To(Equal(services.VirtualMachineStateNotFound))
 	})
 }
 

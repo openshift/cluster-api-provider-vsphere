@@ -29,7 +29,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/controllers/clustercache"
 	capiutil "sigs.k8s.io/cluster-api/util"
@@ -114,19 +113,19 @@ func NewIntegrationTestContextWithClusters(ctx context.Context, integrationTestC
 		envTest := &envtest.Environment{}
 		envTest.ControlPlane.GetAPIServer().Configure().Set("allow-privileged", "true")
 		config, err = envTest.Start()
-		Expect(err).ShouldNot(HaveOccurred())
-		Expect(config).ShouldNot(BeNil())
+		Expect(err).ToNot(HaveOccurred())
+		Expect(config).ToNot(BeNil())
 
 		testCtx.GuestClient, err = client.New(config, client.Options{})
-		Expect(err).ShouldNot(HaveOccurred())
-		Expect(testCtx.GuestClient).ShouldNot(BeNil())
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testCtx.GuestClient).ToNot(BeNil())
 
 		// Create the API Reader, a client with no cache.
 		testCtx.GuestAPIReader, err = client.New(config, client.Options{
 			Scheme: testCtx.GuestClient.Scheme(),
 			Mapper: testCtx.GuestClient.RESTMapper(),
 		})
-		Expect(err).ShouldNot(HaveOccurred())
+		Expect(err).ToNot(HaveOccurred())
 
 		testCtx.envTest = envTest
 	})
@@ -178,7 +177,7 @@ func CreateAndWait(ctx context.Context, integrationTestClient client.Client, obj
 func ClusterInfrastructureProvisioned(ctx context.Context, c client.Client, clusterCache clustercache.ClusterCache, cluster *clusterv1.Cluster) {
 	GinkgoHelper()
 	patch := client.MergeFrom(cluster.DeepCopy())
-	cluster.Status.Initialization.InfrastructureProvisioned = ptr.To(true)
+	cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 	Expect(c.Status().Patch(ctx, cluster, patch)).To(Succeed())
 
 	// Ensure the ClusterCache reconciled at least once (and if possible created a clusterAccessor).

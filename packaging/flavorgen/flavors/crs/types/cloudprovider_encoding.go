@@ -45,7 +45,7 @@ func (c *CPIConfig) MarshalINI() ([]byte, error) {
 	configValue := reflect.ValueOf(*c)
 	configType := reflect.TypeOf(*c)
 
-	for sectionIndex := 0; sectionIndex < configValue.NumField(); sectionIndex++ {
+	for sectionIndex := range configValue.NumField() {
 		sectionType := configType.Field(sectionIndex)
 		sectionValue := configValue.Field(sectionIndex)
 
@@ -97,7 +97,7 @@ func (c *CPIConfig) marshalINISectionProperties(
 	fmt.Fprintf(out, "[%s]\n", sectionName)
 
 	sectionType := sectionValue.Type()
-	for propertyIndex := 0; propertyIndex < sectionType.NumField(); propertyIndex++ {
+	for propertyIndex := range sectionType.NumField() {
 		propertyType := sectionType.Field(propertyIndex)
 		propertyValue := sectionValue.Field(propertyIndex)
 
@@ -160,12 +160,12 @@ func parseGcfgTag(field reflect.StructField) (string, bool, bool) {
 
 // IsEmpty returns true if an object is its empty value or if a struct, all of
 // its fields are their empty values.
-func IsEmpty(obj interface{}) bool {
+func IsEmpty(obj any) bool {
 	return isEmpty(reflect.ValueOf(obj))
 }
 
 // IsNotEmpty returns true when IsEmpty returns false.
-func IsNotEmpty(obj interface{}) bool {
+func IsNotEmpty(obj any) bool {
 	return !IsEmpty(obj)
 }
 
@@ -177,8 +177,8 @@ func isEmpty(val reflect.Value) bool {
 
 	case reflect.Struct:
 		structIsEmpty := true
-		for fieldIndex := 0; fieldIndex < val.NumField(); fieldIndex++ {
-			if structIsEmpty = isEmpty(val.Field(fieldIndex)); !structIsEmpty {
+		for _, field := range val.Fields() {
+			if structIsEmpty = isEmpty(field); !structIsEmpty {
 				break
 			}
 		}

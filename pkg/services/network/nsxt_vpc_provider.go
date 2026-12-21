@@ -57,6 +57,10 @@ func NSXTVpcNetworkProvider(client client.Client) services.NetworkProvider {
 	}
 }
 
+func (vp *nsxtVPCNetworkProvider) Name() string {
+	return VPCNetworkProviderName
+}
+
 func (vp *nsxtVPCNetworkProvider) SupportsIPv6DualStack() bool {
 	return feature.Gates.Enabled(feature.IPv6DualStack)
 }
@@ -70,6 +74,10 @@ func (vp *nsxtVPCNetworkProvider) SupportsVMReadinessProbe() bool {
 	// readiness probe would fail. Therefore, nsxvpcNetworkProvider
 	// doesn't support VM readiness probe.
 	return false
+}
+
+func (vp *nsxtVPCNetworkProvider) SupportsSupervisorService() bool {
+	return true
 }
 
 // verifyNsxtVpcSubnetSetStatus checks the status conditions of a given SubnetSet within a cluster context.
@@ -283,7 +291,7 @@ func (vp *nsxtVPCNetworkProvider) ConfigureVirtualMachine(_ context.Context, clu
 		primary := machine.Spec.Network.Interfaces.Primary
 		var mtu *int64
 		if primary.MTU != 0 {
-			mtu = ptr.To(int64(primary.MTU))
+			mtu = new(int64(primary.MTU))
 		}
 		vmInterface := vmoprvhub.VirtualMachineNetworkInterfaceSpec{
 			Name: PrimaryInterfaceName,
@@ -347,7 +355,7 @@ func setVMSecondaryInterfaces(machine *vmwarev1.VSphereMachine, vm *vmoprvhub.Vi
 	for _, secondaryInterface := range machine.Spec.Network.Interfaces.Secondary {
 		var mtu *int64
 		if secondaryInterface.MTU != 0 {
-			mtu = ptr.To(int64(secondaryInterface.MTU))
+			mtu = new(int64(secondaryInterface.MTU))
 		}
 		vmInterface := vmoprvhub.VirtualMachineNetworkInterfaceSpec{
 			Name: secondaryInterface.Name,

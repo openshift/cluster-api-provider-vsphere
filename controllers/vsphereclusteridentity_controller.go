@@ -27,7 +27,6 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	clusterutilv1 "sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/conditions"
@@ -146,7 +145,7 @@ func (r clusterIdentityReconciler) Reconcile(ctx context.Context, req reconcile.
 			Reason:  infrav1.VSphereClusterIdentitySecretAlreadyInUseReason,
 			Message: "secret being used by another Cluster/VSphereIdentity",
 		})
-		identity.Status.Ready = ptr.To(false)
+		identity.Status.Ready = new(false)
 		return reconcile.Result{}, pkgerrors.New("secret being used by another Cluster/VSphereIdentity")
 	}
 
@@ -182,7 +181,7 @@ func (r clusterIdentityReconciler) Reconcile(ctx context.Context, req reconcile.
 		Reason: infrav1.VSphereClusterIdentityAvailableReason,
 	})
 
-	identity.Status.Ready = ptr.To(true)
+	identity.Status.Ready = new(true)
 	return reconcile.Result{}, nil
 }
 
@@ -208,6 +207,12 @@ func (r clusterIdentityReconciler) reconcileDelete(ctx context.Context, identity
 			return nil
 		}
 		return err
+	}
+
+	// If the VSphereCluster does not own the Secret return an error.
+	// This ensures that it's not possible to delete arbitrary secrets through VSphereCluster deletion.
+	if !clusterutilv1.IsOwnedByObject(secret, identity, infrav1.GroupVersion.WithKind("VSphereClusterIdentity").GroupKind()) {
+		return fmt.Errorf("failed to delete Secret %s: VSphereClusterIdentity %s does not own the secret", klog.KObj(secret), klog.KObj(identity))
 	}
 
 	if ctrlutil.RemoveFinalizer(secret, infrav1.SecretIdentitySetFinalizer) {
