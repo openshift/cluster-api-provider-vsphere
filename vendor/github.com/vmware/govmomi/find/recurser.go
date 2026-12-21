@@ -1,18 +1,6 @@
-/*
-Copyright (c) 2014-2017 VMware, Inc. All Rights Reserved.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
+// © Broadcom. All Rights Reserved.
+// The term "Broadcom" refers to Broadcom Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: Apache-2.0
 
 package find
 
@@ -20,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/vmware/govmomi/list"
@@ -80,13 +69,7 @@ func (s *spec) traversable(o mo.Reference) bool {
 		return true
 	}
 
-	for _, kind := range s.Parents {
-		if kind == ref.Type {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(s.Parents, ref.Type)
 }
 
 func (s *spec) traversableChildType(ctypes []string) bool {
@@ -95,10 +78,8 @@ func (s *spec) traversableChildType(ctypes []string) bool {
 	}
 
 	for _, t := range ctypes {
-		for _, c := range s.ChildType {
-			if t == c {
-				return true
-			}
+		if slices.Contains(s.ChildType, t) {
+			return true
 		}
 	}
 
@@ -112,13 +93,7 @@ func (s *spec) wanted(e list.Element) bool {
 
 	w := e.Object.Reference().Type
 
-	for _, kind := range s.Include {
-		if w == kind {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(s.Include, w)
 }
 
 // listMode is a global option to revert to the original Finder behavior,

@@ -1,18 +1,6 @@
-/*
-Copyright (c) 2017 VMware, Inc. All Rights Reserved.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
+// © Broadcom. All Rights Reserved.
+// The term "Broadcom" refers to Broadcom Inc. and/or its subsidiaries.
+// SPDX-License-Identifier: Apache-2.0
 
 package simulator
 
@@ -264,8 +252,8 @@ func NewIpPool(config *types.IpPool) (*IpPool, error) {
 func (p *IpPool) init() error {
 	// IPv4 range
 	if p.config.Ipv4Config != nil {
-		ranges := strings.Split(p.config.Ipv4Config.Range, ",")
-		for _, r := range ranges {
+		ranges := strings.SplitSeq(p.config.Ipv4Config.Range, ",")
+		for r := range ranges {
 			sp := strings.Split(r, "#")
 			if len(sp) != 2 {
 				return fmt.Errorf("format of range should be ip#number; got %q", r)
@@ -281,7 +269,7 @@ func (p *IpPool) init() error {
 				return err
 			}
 
-			for i := 0; i < length; i++ {
+			for i := range length {
 				p.ipv4Pool = append(p.ipv4Pool, net.IPv4(ip[0], ip[1], ip[2], ip[3]+byte(i)).String())
 			}
 		}
@@ -289,8 +277,8 @@ func (p *IpPool) init() error {
 
 	// IPv6 range
 	if p.config.Ipv6Config != nil {
-		ranges := strings.Split(p.config.Ipv6Config.Range, ",")
-		for _, r := range ranges {
+		ranges := strings.SplitSeq(p.config.Ipv6Config.Range, ",")
+		for r := range ranges {
 			sp := strings.Split(r, "#")
 			if len(sp) != 2 {
 				return fmt.Errorf("format of range should be ip#number; got %q", r)
@@ -306,7 +294,7 @@ func (p *IpPool) init() error {
 				return err
 			}
 
-			for i := 0; i < length; i++ {
+			for i := range length {
 				var ipv6 [16]byte
 				copy(ipv6[:], ip)
 				ipv6[15] += byte(i)
