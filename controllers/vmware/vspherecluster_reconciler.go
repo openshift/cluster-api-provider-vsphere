@@ -20,8 +20,10 @@ package vmware
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	pkgerrors "github.com/pkg/errors"
 	topologyv1 "github.com/vmware-tanzu/vm-operator/external/tanzu-topology/api/v1alpha1"
@@ -50,6 +52,7 @@ import (
 	vmwarev1 "sigs.k8s.io/cluster-api-provider-vsphere/api/supervisor/v1beta2"
 	"sigs.k8s.io/cluster-api-provider-vsphere/feature"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/context/vmware"
+	inframanager "sigs.k8s.io/cluster-api-provider-vsphere/pkg/manager"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/services"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/util"
 )
@@ -60,11 +63,11 @@ const (
 
 // ClusterReconciler reconciles VSphereClusters.
 type ClusterReconciler struct {
-	Client                client.Client
-	Recorder              record.EventRecorder
-	NetworkProvider       services.NetworkProvider
-	ControlPlaneService   services.ControlPlaneEndpointService
-	ResourcePolicyService services.ResourcePolicyService
+	Client                 client.Client
+	Recorder               record.EventRecorder
+	NetworkProviderFactory inframanager.NetworkProviderFactory
+	ControlPlaneService    services.ControlPlaneEndpointService
+	ResourcePolicyService  services.ResourcePolicyService
 }
 
 // +kubebuilder:rbac:groups=vmware.infrastructure.cluster.x-k8s.io,resources=vsphereclusters,verbs=get;list;watch;create;update;patch;delete
@@ -132,7 +135,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 
 	// Handle deleted clusters
 	if !vsphereCluster.DeletionTimestamp.IsZero() {
-		r.reconcileDelete(clusterContext)
+		r.reconcileDelete(ctx, clusterContext)
 		return ctrl.Result{}, nil
 	}
 
@@ -141,8 +144,20 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 		return reconcile.Result{}, nil
 	}
 
+	// Resolve the network provider for the VSphereCluster.
+	np, err := r.NetworkProviderFactory.ForCluster(ctx, clusterContext.VSphereCluster)
+	if err != nil {
+		if errors.Is(err, inframanager.ErrNetworkProviderEmpty) {
+			log.Info("Network Provider is empty, wait for a valid value")
+			return reconcile.Result{}, nil
+		}
+		return reconcile.Result{}, pkgerrors.Wrapf(err,
+			"failed to resolve network provider for VSphereCluster %s",
+			klog.KObj(clusterContext.VSphereCluster))
+	}
+
 	// Handle non-deleted clusters
-	return ctrl.Result{}, r.reconcileNormal(ctx, clusterContext)
+	return ctrl.Result{}, r.reconcileNormal(ctx, clusterContext, np)
 }
 
 func (r *ClusterReconciler) patch(ctx context.Context, clusterCtx *vmware.ClusterContext) error {
@@ -204,7 +219,9 @@ func (r *ClusterReconciler) patch(ctx context.Context, clusterCtx *vmware.Cluste
 	)
 }
 
-func (r *ClusterReconciler) reconcileDelete(clusterCtx *vmware.ClusterContext) {
+func (r *ClusterReconciler) reconcileDelete(ctx context.Context, clusterCtx *vmware.ClusterContext) {
+	log := ctrl.LoggerFrom(ctx)
+
 	deletingConditionTypes := []clusterv1.ConditionType{
 		vmwarev1.ResourcePolicyReadyV1Beta1Condition,
 		vmwarev1.ClusterNetworkReadyV1Beta1Condition,
@@ -241,10 +258,14 @@ func (r *ClusterReconciler) reconcileDelete(clusterCtx *vmware.ClusterContext) {
 		Reason: vmwarev1.VSphereClusterFailureDomainsReadyDeletingReason,
 	})
 	// Cluster is deleted so remove the finalizer.
+	// Note: The VSphereCluster is gone once the patch removing the finalizers succeeds; if the patch fails the next reconcile logs this line again.
+	if controllerutil.ContainsFinalizer(clusterCtx.VSphereCluster, vmwarev1.ClusterFinalizer) {
+		log.Info(fmt.Sprintf("VSphereCluster %s deleted", clusterCtx.VSphereCluster.Name), "duration", time.Since(clusterCtx.VSphereCluster.DeletionTimestamp.Time).Truncate(time.Second/10))
+	}
 	controllerutil.RemoveFinalizer(clusterCtx.VSphereCluster, vmwarev1.ClusterFinalizer)
 }
 
-func (r *ClusterReconciler) reconcileNormal(ctx context.Context, clusterCtx *vmware.ClusterContext) error {
+func (r *ClusterReconciler) reconcileNormal(ctx context.Context, clusterCtx *vmware.ClusterContext, np services.NetworkProvider) error {
 	log := ctrl.LoggerFrom(ctx)
 
 	// Discover and reconcile failure domains to report back to the CAPI core controller.
@@ -278,14 +299,14 @@ func (r *ClusterReconciler) reconcileNormal(ctx context.Context, clusterCtx *vmw
 	})
 
 	// Configure the cluster for the cluster network
-	err = r.NetworkProvider.ProvisionClusterNetwork(ctx, clusterCtx)
+	err = np.ProvisionClusterNetwork(ctx, clusterCtx)
 	if err != nil {
 		return pkgerrors.Wrapf(err,
 			"failed to configure cluster network for VSphereCluster %s/%s",
 			clusterCtx.VSphereCluster.Namespace, clusterCtx.VSphereCluster.Name)
 	}
 
-	if err := r.reconcileControlPlaneEndpoint(ctx, clusterCtx); err != nil {
+	if err := r.reconcileControlPlaneEndpoint(ctx, clusterCtx, np); err != nil {
 		return pkgerrors.Wrapf(err, "unexpected error while reconciling control plane endpoint for %s", clusterCtx.VSphereCluster.Name)
 	}
 
@@ -294,13 +315,13 @@ func (r *ClusterReconciler) reconcileNormal(ctx context.Context, clusterCtx *vmw
 	}
 
 	if !ptr.Deref(clusterCtx.VSphereCluster.Status.Initialization.Provisioned, false) {
-		log.Info("VSphereCluster provisioning complete")
+		log.Info(fmt.Sprintf("VSphereCluster %s provisioning completed", clusterCtx.VSphereCluster.Name), "duration", time.Since(clusterCtx.VSphereCluster.CreationTimestamp.Time).Truncate(time.Second/10))
 	}
-	clusterCtx.VSphereCluster.Status.Initialization.Provisioned = ptr.To(true)
+	clusterCtx.VSphereCluster.Status.Initialization.Provisioned = new(true)
 	return nil
 }
 
-func (r *ClusterReconciler) reconcileControlPlaneEndpoint(ctx context.Context, clusterCtx *vmware.ClusterContext) error {
+func (r *ClusterReconciler) reconcileControlPlaneEndpoint(ctx context.Context, clusterCtx *vmware.ClusterContext, np services.NetworkProvider) error {
 	log := ctrl.LoggerFrom(ctx)
 
 	if !clusterCtx.Cluster.Spec.ControlPlaneEndpoint.IsZero() {
@@ -317,7 +338,7 @@ func (r *ClusterReconciler) reconcileControlPlaneEndpoint(ctx context.Context, c
 			Status: metav1.ConditionTrue,
 			Reason: vmwarev1.VSphereClusterLoadBalancerReadyReason,
 		})
-		if r.NetworkProvider.HasLoadBalancer() {
+		if np.HasLoadBalancer() {
 			deprecatedv1beta1conditions.MarkTrue(clusterCtx.VSphereCluster, vmwarev1.LoadBalancerReadyV1Beta1Condition)
 		}
 		return nil
@@ -335,14 +356,14 @@ func (r *ClusterReconciler) reconcileControlPlaneEndpoint(ctx context.Context, c
 			Status: metav1.ConditionTrue,
 			Reason: vmwarev1.VSphereClusterLoadBalancerReadyReason,
 		})
-		if r.NetworkProvider.HasLoadBalancer() {
+		if np.HasLoadBalancer() {
 			deprecatedv1beta1conditions.MarkTrue(clusterCtx.VSphereCluster, vmwarev1.LoadBalancerReadyV1Beta1Condition)
 		}
 		return nil
 	}
 
-	if r.NetworkProvider.HasLoadBalancer() {
-		if err := r.reconcileLoadBalancedEndpoint(ctx, clusterCtx); err != nil {
+	if np.HasLoadBalancer() {
+		if err := r.reconcileLoadBalancedEndpoint(ctx, clusterCtx, np); err != nil {
 			return pkgerrors.Wrapf(err,
 				"failed to reconcile loadbalanced endpoint for VSphereCluster %s/%s",
 				clusterCtx.VSphereCluster.Namespace, clusterCtx.VSphereCluster.Name)
@@ -360,11 +381,11 @@ func (r *ClusterReconciler) reconcileControlPlaneEndpoint(ctx context.Context, c
 	return nil
 }
 
-func (r *ClusterReconciler) reconcileLoadBalancedEndpoint(ctx context.Context, clusterCtx *vmware.ClusterContext) error {
+func (r *ClusterReconciler) reconcileLoadBalancedEndpoint(ctx context.Context, clusterCtx *vmware.ClusterContext, np services.NetworkProvider) error {
 	log := ctrl.LoggerFrom(ctx)
 
 	// Will create a VirtualMachineService for a NetworkProvider that supports load balancing
-	cpEndpoint, err := r.ControlPlaneService.ReconcileControlPlaneEndpointService(ctx, clusterCtx, r.NetworkProvider)
+	cpEndpoint, err := r.ControlPlaneService.ReconcileControlPlaneEndpointService(ctx, clusterCtx, np)
 	if err != nil {
 		return err
 	}
@@ -411,7 +432,7 @@ func (r *ClusterReconciler) reconcileAPIEndpoints(ctx context.Context, clusterCt
 			return pkgerrors.Wrapf(err, "failed to get VSphereMachine for Machine %s/%s", machine.Namespace, machine.Name)
 		}
 		log = log.WithValues("VSphereMachine", klog.KObj(vsphereMachine))
-		ctx = ctrl.LoggerInto(ctx, log) //nolint:ineffassign,staticcheck // ensure the logger is up-to-date in ctx, even if we currently don't use ctx below.
+		ctx = ctrl.LoggerInto(ctx, log) //nolint:ineffassign,staticcheck,wastedassign // ensure the logger is up-to-date in ctx, even if we currently don't use ctx below.
 
 		// If the machine has no IP address then skip it.
 		if len(vsphereMachine.Status.Addresses) == 0 {
@@ -580,7 +601,7 @@ func (r *ClusterReconciler) reconcileFailureDomains(ctx context.Context, vsphere
 			for _, az := range availabilityZoneList.Items {
 				failureDomains = append(failureDomains, clusterv1.FailureDomain{
 					Name:         az.Name,
-					ControlPlane: ptr.To(true),
+					ControlPlane: new(true),
 				})
 			}
 		}
@@ -634,15 +655,15 @@ func markControlPlaneFailureDomain(
 		}
 
 		// Default to false unless the individual zone labels match the selector criteria
-		failureDomain.ControlPlane = ptr.To(false)
+		failureDomain.ControlPlane = new(false)
 		if selector.Matches(labels.Set(zone.Labels)) {
-			failureDomain.ControlPlane = ptr.To(true)
+			failureDomain.ControlPlane = new(true)
 		}
 		return nil
 	}
 
 	// Backwards-compatible default
-	failureDomain.ControlPlane = ptr.To(true)
+	failureDomain.ControlPlane = new(true)
 	return nil
 }
 

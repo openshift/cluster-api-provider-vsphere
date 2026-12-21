@@ -1,0 +1,43 @@
+name: codecov
+
+on:
+  push:
+    branches:
+    - main
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      with:
+        egress-policy: audit
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '1.22'
+    - run: "PATH=/usr/local/go/bin:$PATH make test-cover"
+    # Note: wretry.action can't be used, it references its own inner action by tag, which the org policy
+    # (all actions pinned to a full-length commit SHA) rejects. Retry once on failure instead.
+    - name: Upload coverage to Codecov
+      id: codecov
+      continue-on-error: true
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      with:
+        file: ./coverage.out
+        fail_ci_if_error: true
+        token: ${{ secrets.CODECOV_TOKEN }}
+    # Codecov upload is flaky due to a known issue https://community.codecov.com/t/upload-issues-unable-to-locate-build-via-github-actions-api/3954
+    - name: Retry upload coverage to Codecov
+      if: steps.codecov.outcome == 'failure'
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      with:
+        file: ./coverage.out
+        fail_ci_if_error: true
+        token: ${{ secrets.CODECOV_TOKEN }}

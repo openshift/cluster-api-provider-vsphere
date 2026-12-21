@@ -8,7 +8,7 @@
 # For creating local images, run ./hack/e2e.sh
 
 images:
-  - name: registry.k8s.io/capi-ipam-ic/cluster-api-ipam-in-cluster-controller:v1.0.0
+  - name: registry.k8s.io/capi-ipam-ic/cluster-api-ipam-in-cluster-controller:v1.1.0
     loadBehavior: tryLoad
   - name: gcr.io/k8s-staging-capi-vsphere/cluster-api-vsphere-controller-{ARCH}:dev
     loadBehavior: mustLoad
@@ -26,6 +26,15 @@ providers:
   - name: cluster-api
     type: CoreProvider
     versions:
+      - name: "v1.15.99"
+        value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.15.1/core-components.yaml"
+        type: "url"
+        contract: v1beta2
+        files:
+          - sourcePath: "../data/shared/capi/v1.15/metadata.yaml"
+        replacements:
+          - old: "imagePullPolicy: Always"
+            new: "imagePullPolicy: IfNotPresent"
       - name: "{go://sigs.k8s.io/cluster-api@v1.14}"
         value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{go://sigs.k8s.io/cluster-api@v1.14}/core-components.yaml"
         type: "url"
@@ -53,19 +62,19 @@ providers:
         replacements:
           - old: "imagePullPolicy: Always"
             new: "imagePullPolicy: IfNotPresent"
-      - name: "{go://sigs.k8s.io/cluster-api@v1.11}"
-        value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{go://sigs.k8s.io/cluster-api@v1.11}/core-components.yaml"
-        type: "url"
-        contract: v1beta2
-        files:
-          - sourcePath: "../data/shared/capi/v1.11/metadata.yaml"
-        replacements:
-          - old: "imagePullPolicy: Always"
-            new: "imagePullPolicy: IfNotPresent"
 
   - name: kubeadm
     type: BootstrapProvider
     versions:
+      - name: "v1.15.99"
+        value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.15.1/bootstrap-components.yaml"
+        type: "url"
+        contract: v1beta2
+        files:
+          - sourcePath: "../data/shared/capi/v1.15/metadata.yaml"
+        replacements:
+          - old: "imagePullPolicy: Always"
+            new: "imagePullPolicy: IfNotPresent"
       - name: "{go://sigs.k8s.io/cluster-api@v1.14}"
         value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{go://sigs.k8s.io/cluster-api@v1.14}/bootstrap-components.yaml"
         type: "url"
@@ -93,19 +102,19 @@ providers:
         replacements:
           - old: "imagePullPolicy: Always"
             new: "imagePullPolicy: IfNotPresent"
-      - name: "{go://sigs.k8s.io/cluster-api@v1.11}"
-        value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{go://sigs.k8s.io/cluster-api@v1.11}/bootstrap-components.yaml"
-        type: "url"
-        contract: v1beta2
-        files:
-          - sourcePath: "../data/shared/capi/v1.11/metadata.yaml"
-        replacements:
-          - old: "imagePullPolicy: Always"
-            new: "imagePullPolicy: IfNotPresent"
 
   - name: kubeadm
     type: ControlPlaneProvider
     versions:
+      - name: "v1.15.99"
+        value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.15.1/control-plane-components.yaml"
+        type: "url"
+        contract: v1beta2
+        files:
+          - sourcePath: "../data/shared/capi/v1.15/metadata.yaml"
+        replacements:
+          - old: "imagePullPolicy: Always"
+            new: "imagePullPolicy: IfNotPresent"
       - name: "{go://sigs.k8s.io/cluster-api@v1.14}"
         value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{go://sigs.k8s.io/cluster-api@v1.14}/control-plane-components.yaml"
         type: "url"
@@ -133,25 +142,16 @@ providers:
         replacements:
           - old: "imagePullPolicy: Always"
             new: "imagePullPolicy: IfNotPresent"
-      - name: "{go://sigs.k8s.io/cluster-api@v1.11}"
-        value: "https://github.com/kubernetes-sigs/cluster-api/releases/download/{go://sigs.k8s.io/cluster-api@v1.11}/control-plane-components.yaml"
-        type: "url"
-        contract: v1beta2
-        files:
-          - sourcePath: "../data/shared/capi/v1.11/metadata.yaml"
-        replacements:
-          - old: "imagePullPolicy: Always"
-            new: "imagePullPolicy: IfNotPresent"
 
   - name: in-cluster
     type: IPAMProvider
     versions:
-      - name: "{go://sigs.k8s.io/cluster-api-ipam-provider-in-cluster@v1.0}" # supported release in the v1alpha2 series
-        value: "https://github.com/kubernetes-sigs/cluster-api-ipam-provider-in-cluster/releases/download/{go://sigs.k8s.io/cluster-api-ipam-provider-in-cluster@v1.0}/ipam-components.yaml"
+      - name: "{go://sigs.k8s.io/cluster-api-ipam-provider-in-cluster@v1.1}" # supported release in the v1alpha2 series
+        value: "https://github.com/kubernetes-sigs/cluster-api-ipam-provider-in-cluster/releases/download/{go://sigs.k8s.io/cluster-api-ipam-provider-in-cluster@v1.1}/ipam-components.yaml"
         type: "url"
-        contract: v1beta1
+        contract: v1beta2
         files:
-          - sourcePath: "../data/shared/caipamic/v1.0/metadata.yaml"
+          - sourcePath: "../data/shared/caipamic/v1.1/metadata.yaml"
         replacements:
           - old: "imagePullPolicy: Always"
             new: "imagePullPolicy: IfNotPresent"
@@ -159,7 +159,7 @@ providers:
   - name: vsphere
     type: InfrastructureProvider
     versions:
-      - name: v1.17.99 # next release
+      - name: v1.18.99 # next release
         # Use manifest from source files
         value: ../../../../cluster-api-provider-vsphere/config/default
         contract: v1beta2
@@ -203,6 +203,16 @@ providers:
           - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/main/cluster-template-conformance-supervisor.yaml"
           - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/main/cluster-template-ownerrefs-finalizers-supervisor.yaml"
           - sourcePath: "../data/shared/capv/main/metadata.yaml"
+      - name: "{go://sigs.k8s.io/cluster-api-provider-vsphere@v1.17}"
+        value: "https://github.com/kubernetes-sigs/cluster-api-provider-vsphere/releases/download/{go://sigs.k8s.io/cluster-api-provider-vsphere@v1.17}/infrastructure-components.yaml"
+        type: "url"
+        contract: v1beta2
+        files:
+          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-govmomi/v1.17/cluster-template-workload.yaml"
+          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-govmomi/v1.17/clusterclass-quick-start.yaml"
+          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/v1.17/cluster-template-workload-supervisor.yaml"
+          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/v1.17/clusterclass-quick-start-supervisor.yaml"
+          - sourcePath: "../data/shared/capv/v1.17/metadata.yaml"
       - name: "{go://sigs.k8s.io/cluster-api-provider-vsphere@v1.16}"
         value: "https://github.com/kubernetes-sigs/cluster-api-provider-vsphere/releases/download/{go://sigs.k8s.io/cluster-api-provider-vsphere@v1.16}/infrastructure-components.yaml"
         type: "url"
@@ -223,21 +233,11 @@ providers:
           - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/v1.15/cluster-template-workload-supervisor.yaml"
           - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/v1.15/clusterclass-quick-start-supervisor.yaml"
           - sourcePath: "../data/shared/capv/v1.15/metadata.yaml"
-      - name: "{go://sigs.k8s.io/cluster-api-provider-vsphere@v1.14}"
-        value: "https://github.com/kubernetes-sigs/cluster-api-provider-vsphere/releases/download/{go://sigs.k8s.io/cluster-api-provider-vsphere@v1.14}/infrastructure-components.yaml"
-        type: "url"
-        contract: v1beta1
-        files:
-          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-govmomi/v1.14/cluster-template-workload.yaml"
-          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-govmomi/v1.14/clusterclass-quick-start.yaml"
-          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/v1.14/cluster-template-workload-supervisor.yaml"
-          - sourcePath: "../../../test/e2e/data/infrastructure-vsphere-supervisor/v1.14/clusterclass-quick-start-supervisor.yaml"
-          - sourcePath: "../data/shared/capv/v1.14/metadata.yaml"
 
   - name: vcsim
     type: RuntimeExtensionProvider # vcsim isn't a provider, but we fake it is so it can be handled by the clusterctl machinery.
     versions:
-      - name: v1.17.99
+      - name: v1.18.99
         # Use manifest from source files
         value: ../../../../cluster-api-provider-vsphere/test/infrastructure/vcsim/config/default
         files:
@@ -277,7 +277,7 @@ providers:
   - name: net-operator
     type: RuntimeExtensionProvider # net-operator isn't a provider, but we fake it is so it can be handled by the clusterctl machinery.
     versions:
-      - name: v1.17.99
+      - name: v1.18.99
         # Use manifest from source files
         value: ../../../../cluster-api-provider-vsphere/test/infrastructure/net-operator/config/default
         files:
@@ -289,7 +289,7 @@ providers:
   - name: capv-test-extension
     type: RuntimeExtensionProvider
     versions:
-      - name: v1.17.99
+      - name: v1.18.99
         # Use manifest from source files
         value: ../../../../cluster-api-provider-vsphere/test/extension/config/default
         files:
@@ -300,16 +300,16 @@ providers:
 
 variables:
   # Ensure all Kubernetes versions used here are covered in patch-vsphere-template.yaml
-  KUBERNETES_VERSION_MANAGEMENT: "v1.38.0-beta.0"
-  KUBERNETES_VERSION: "v1.38.0-beta.0"
-  KUBERNETES_VERSION_UPGRADE_TO: "v1.38.0-beta.0"
+  KUBERNETES_VERSION_MANAGEMENT: "v1.38.0"
+  KUBERNETES_VERSION: "v1.38.0"
+  KUBERNETES_VERSION_UPGRADE_TO: "v1.38.0"
   KUBERNETES_VERSION_UPGRADE_FROM: "v1.37.0" # Should always be KUBERNETES_VERSION_UPGRADE_TO -1 minor .
   KUBERNETES_VERSION_CHAINED_UPGRADE_FROM: "v1.34.0" # Should always be KUBERNETES_VERSION_UPGRADE_TO - 4 minor.
   # CPI_IMAGE_K8S_VERSION should be the latest available CPI version matching KUBERNETES_VERSION.
-  CPI_IMAGE_K8S_VERSION: "v1.38.0-beta.0"
+  CPI_IMAGE_K8S_VERSION: "v1.38.0"
   # KUBERNETES_VERSION_*_LATEST_CI should always be the upcoming Kubernetes version, if this branch will support it.
-  KUBERNETES_VERSION_MANAGEMENT_LATEST_CI: "ci/latest-1.38"
-  KUBERNETES_VERSION_LATEST_CI: "ci/latest-1.38"
+  KUBERNETES_VERSION_MANAGEMENT_LATEST_CI: "ci/latest-1.39"
+  KUBERNETES_VERSION_LATEST_CI: "ci/latest-1.39"
   CNI: "./data/cni/calico/calico.yaml"
   AUTOSCALER_WORKLOAD: "./data/autoscaler/autoscaler-to-management-workload.yaml"
   CONTROL_PLANE_MACHINE_COUNT: 1
@@ -337,12 +337,12 @@ variables:
   VSPHERE_MACHINE_CLASS_CPU_SELF_HOSTED: "4"
   VSPHERE_MACHINE_CLASS_MEMORY_SELF_HOSTED: "8Gi"
   VSPHERE_CONTENT_LIBRARY: "capv"
-  VSPHERE_CONTENT_LIBRARY_ITEMS: "ubuntu-2204-kube-v1.30.0,ubuntu-2404-kube-v1.31.0,ubuntu-2404-kube-v1.32.0,ubuntu-2404-kube-v1.33.0,ubuntu-2404-kube-v1.34.0,ubuntu-2404-kube-v1.35.0,ubuntu-2404-kube-v1.36.0,ubuntu-2404-kube-v1.37.0"
-  VSPHERE_IMAGE_NAME: "ubuntu-2404-kube-v1.37.0"
+  VSPHERE_CONTENT_LIBRARY_ITEMS: "ubuntu-2404-kube-v1.31.0,ubuntu-2404-kube-v1.32.0,ubuntu-2404-kube-v1.33.0,ubuntu-2404-kube-v1.34.0,ubuntu-2404-kube-v1.35.0,ubuntu-2404-kube-v1.36.0,ubuntu-2404-kube-v1.37.0,ubuntu-2404-kube-v1.38.0"
+  VSPHERE_IMAGE_NAME: "ubuntu-2404-kube-v1.38.0"
   VSPHERE_NETWORK: "k8s-ci"
   VSPHERE_DISTRIBUTED_PORT_GROUP: "/Datacenter/network/k8s-ci"
-  VSPHERE_TEMPLATE: "ubuntu-2404-kube-v1.37.0"
-  FLATCAR_VSPHERE_TEMPLATE: "flatcar-stable-4593.2.5-kube-v1.37.0"
+  VSPHERE_TEMPLATE: "ubuntu-2404-kube-v1.38.0"
+  FLATCAR_VSPHERE_TEMPLATE: "flatcar-stable-4757.2.5-kube-v1.38.0"
   KUBETEST_CONFIGURATION: "./data/kubetest/conformance.yaml"
   NODE_DRAIN_TIMEOUT_SECONDS: "60"
   # Enabling the feature flags by setting the env variables.

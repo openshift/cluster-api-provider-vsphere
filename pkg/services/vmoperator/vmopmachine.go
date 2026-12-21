@@ -20,8 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
+	"time"
 
 	pkgerrors "github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +38,7 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/conditions"
 	deprecatedv1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
+	logutil "sigs.k8s.io/cluster-api/util/log"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -56,9 +60,15 @@ const (
 
 // VmopMachineService reconciles VM Operator VM.
 type VmopMachineService struct {
-	Client                                client.Client
-	ConfigureControlPlaneVMReadinessProbe bool
+	Client client.Client
+
+	// LogRateLimiter reduces the noise of the log lines repeated on every reconcile while waiting for the VirtualMachine.
+	// A nil LogRateLimiter does not rate limit.
+	LogRateLimiter *logutil.Limiter
 }
+
+// logRateLimitInterval is the interval at which log lines repeated on every reconcile while waiting for something are logged.
+const logRateLimitInterval = time.Minute
 
 // GetMachinesInCluster returns a list of VSphereMachine objects belonging to the cluster.
 func (v *VmopMachineService) GetMachinesInCluster(
@@ -114,7 +124,6 @@ func (v *VmopMachineService) ReconcileDelete(ctx context.Context, machineCtx cap
 	if !ok {
 		return pkgerrors.New("received unexpected SupervisorMachineContext type")
 	}
-	log.Info("Deleting VirtualMachine")
 
 	// If debug logging is enabled, report the number of vms in the cluster before and after the reconcile
 	if log.V(5).Enabled() {
@@ -132,9 +141,14 @@ func (v *VmopMachineService) ReconcileDelete(ctx context.Context, machineCtx cap
 	if err != nil {
 		return err
 	}
+
+	log = log.WithValues("VirtualMachine", klog.KRef(key.Namespace, key.Name))
+	ctx = ctrl.LoggerInto(ctx, log)
+
 	if err := v.Client.Get(ctx, *key, vmOperatorVM); err != nil {
 		// If debug logging is enabled, report the number of vms in the cluster before and after the reconcile
 		if apierrors.IsNotFound(err) {
+			v.LogRateLimiter.Forget(waitingForVirtualMachineDeletionKey(supervisorMachineCtx.VSphereMachine))
 			supervisorMachineCtx.VSphereMachine.Status.Phase = vmwarev1.VSphereMachinePhaseNotFound
 			return err
 		}
@@ -144,11 +158,13 @@ func (v *VmopMachineService) ReconcileDelete(ctx context.Context, machineCtx cap
 
 	// Next, check to see if it's in the process of being deleted
 	if vmOperatorVM.GetDeletionTimestamp() != nil {
+		v.LogRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForVirtualMachineDeletionKey(supervisorMachineCtx.VSphereMachine), fmt.Sprintf("Waiting for VirtualMachine %s to be deleted", vmOperatorVM.Name))
 		supervisorMachineCtx.VSphereMachine.Status.Phase = vmwarev1.VSphereMachinePhaseDeleting
 		return nil
 	}
 
 	// If none of the above are true, Delete the VM
+	log.Info(fmt.Sprintf("Deleting VirtualMachine %s", vmOperatorVM.Name), "reason", "VSphereMachineDeleted")
 	if err := v.Client.Delete(ctx, vmOperatorVM); err != nil {
 		if apierrors.IsNotFound(err) {
 			supervisorMachineCtx.VSphereMachine.Status.Phase = vmwarev1.VSphereMachinePhaseNotFound
@@ -159,6 +175,10 @@ func (v *VmopMachineService) ReconcileDelete(ctx context.Context, machineCtx cap
 	}
 	supervisorMachineCtx.VSphereMachine.Status.Phase = vmwarev1.VSphereMachinePhaseDeleting
 	return nil
+}
+
+func waitingForVirtualMachineDeletionKey(vSphereMachine client.Object) logutil.Key {
+	return logutil.NewKey("WaitingForVirtualMachineDeletion", logutil.WithObjects(vSphereMachine))
 }
 
 // SyncFailureReason returns true if there is a Failure on the VM Operator VM.
@@ -204,6 +224,8 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 	log = log.WithValues("VirtualMachine", klog.KRef(vmKey.Namespace, vmKey.Name))
 	ctx = ctrl.LoggerInto(ctx, log)
 
+	// The following placement rules apply when the NodeAutoPlacement feature gate is enabled.
+	//
 	// When creating a new cluster and the user doesn't provide info about placement of VMs in a specific failure domain,
 	// CAPV will define affinity rules to ensure proper placement of the machine.
 	//
@@ -213,6 +235,10 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 	//
 	// Note: Control plane VM placement doesn't follow the above rules, and the assumption
 	// is that failureDomain is always set for control plane VMs.
+	//
+	// When WorkerStrictAntiAffinity is also enabled, user-configured anti-affinity terms
+	// apply at the host level and replace the default host-level anti-affinity rule.
+	// Zone-level affinity and anti-affinity rules still apply.
 	var affInfo *affinityInfo
 	if feature.Gates.Enabled(feature.NodeAutoPlacement) &&
 		!infrautilv1.IsControlPlaneMachine(machineCtx.GetVSphereMachine()) {
@@ -282,55 +308,10 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 		}
 		sort.Strings(otherMDNames)
 
-		affInfo.affinitySpec = vmoprvhub.AffinitySpec{
-			VMAffinity: &vmoprvhub.VMAffinitySpec{
-				// All the machines belonging to the same MachineDeployment should be placed in the same failure domain - required.
-				RequiredDuringSchedulingPreferredDuringExecution: []vmoprvhub.VMAffinityTerm{
-					{
-						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								clusterv1.MachineDeploymentNameLabel: mdName,
-							},
-						},
-						TopologyKey: corev1.LabelTopologyZone,
-					},
-				},
-			},
-			VMAntiAffinity: &vmoprvhub.VMAntiAffinitySpec{
-				// All the machines belonging to the same MachineDeployment should be spread across esxi hosts in the same failure domain - best-efforts.
-				PreferredDuringSchedulingPreferredDuringExecution: []vmoprvhub.VMAffinityTerm{
-					{
-						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								clusterv1.MachineDeploymentNameLabel: mdName,
-							},
-						},
-						TopologyKey: corev1.LabelHostname,
-					},
-				},
-			},
-		}
-		if len(otherMDNames) > 0 {
-			// Different MachineDeployments and corresponding VMs should be spread across failure domains - best-efforts.
-			affInfo.affinitySpec.VMAntiAffinity.PreferredDuringSchedulingPreferredDuringExecution = append(
-				affInfo.affinitySpec.VMAntiAffinity.PreferredDuringSchedulingPreferredDuringExecution,
-				vmoprvhub.VMAffinityTerm{
-					LabelSelector: &metav1.LabelSelector{
-						MatchExpressions: []metav1.LabelSelectorRequirement{
-							{
-								Key:      clusterv1.MachineDeploymentNameLabel,
-								Operator: metav1.LabelSelectorOpIn,
-								Values:   otherMDNames,
-							},
-						},
-					},
-					TopologyKey: corev1.LabelTopologyZone,
-				},
-			)
-		}
+		affInfo.affinitySpec = getAffinitySpec(mdName, otherMDNames, supervisorMachineCtx.VSphereMachine.Spec.Affinity.VMAntiAffinity)
 	}
 
-	// Check for the presence of an existing object
+	// Check for the presence of an existing object.
 	if err := v.Client.Get(ctx, *vmKey, vmOperatorVM); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return false, err
@@ -343,6 +324,7 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 			},
 		}
 	}
+	supervisorMachineCtx.VMOperatorVM = vmOperatorVM
 
 	// Reconcile the VM Operator VirtualMachine.
 	if err := v.reconcileVMOperatorVM(ctx, supervisorMachineCtx, vmOperatorVM, affInfo); err != nil {
@@ -394,7 +376,7 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 				Reason:  c.Reason,
 				Message: c.Message,
 			})
-			return false, pkgerrors.Errorf("vm prerequisites check failed for condition %s: %s", condition, klog.KObj(vmOperatorVM))
+			return false, pkgerrors.Errorf("VirtualMachine %s prerequisite %s is not ready: %s", vmOperatorVM.Name, condition, c.Message)
 		}
 
 		// All the pre-requisites are in place but the machines is not yet created, report it.
@@ -404,7 +386,7 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 			Status: metav1.ConditionFalse,
 			Reason: infrav1.VSphereMachineVirtualMachineProvisioningReason,
 		})
-		log.Info(fmt.Sprintf("VM is not yet created: %s", supervisorMachineCtx))
+		v.LogRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForVirtualMachineKey(supervisorMachineCtx.VSphereMachine, "VirtualMachineCreated"), fmt.Sprintf("Waiting for VirtualMachine %s to be created", vmOperatorVM.Name))
 		return true, nil
 	}
 	// Mark the VM as created
@@ -417,7 +399,7 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 			Status: metav1.ConditionFalse,
 			Reason: infrav1.VSphereMachineVirtualMachinePoweringOnReason,
 		})
-		log.Info(fmt.Sprintf("VM is not yet powered on: %s", supervisorMachineCtx))
+		v.LogRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForVirtualMachineKey(supervisorMachineCtx.VSphereMachine, "VirtualMachinePoweredOn"), fmt.Sprintf("Waiting for VirtualMachine %s to be powered on", vmOperatorVM.Name))
 		return true, nil
 	}
 	// Mark the VM as poweredOn
@@ -430,7 +412,7 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 			Status: metav1.ConditionFalse,
 			Reason: infrav1.VSphereMachineVirtualMachineWaitingForNetworkAddressReason,
 		})
-		log.Info("VM does not have an IP address")
+		v.LogRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForVirtualMachineKey(supervisorMachineCtx.VSphereMachine, "VirtualMachineIPAddress"), fmt.Sprintf("Waiting for VirtualMachine %s to report IP address", vmOperatorVM.Name))
 		return true, nil
 	}
 
@@ -441,7 +423,7 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 			Status: metav1.ConditionFalse,
 			Reason: infrav1.VSphereMachineVirtualMachineWaitingForBIOSUUIDReason,
 		})
-		log.Info("VM does not have a BIOS UUID")
+		v.LogRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForVirtualMachineKey(supervisorMachineCtx.VSphereMachine, "VirtualMachineBIOSUUID"), fmt.Sprintf("Waiting for VirtualMachine %s to report BIOS UUID", vmOperatorVM.Name))
 		return true, nil
 	}
 
@@ -449,7 +431,7 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 	supervisorMachineCtx.VSphereMachine.Status.Phase = vmwarev1.VSphereMachinePhaseReady
 
 	if ok := v.reconcileNetwork(supervisorMachineCtx, vmOperatorVM); !ok {
-		log.Info("IP not yet assigned")
+		v.LogRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForVirtualMachineKey(supervisorMachineCtx.VSphereMachine, "VirtualMachineNetworkInterfaces"), fmt.Sprintf("Waiting for VirtualMachine %s to report IP addresses for all network interfaces", vmOperatorVM.Name))
 		return true, nil
 	}
 
@@ -468,9 +450,10 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 
 	// Mark the VSphereMachine as Ready
 	if !ptr.Deref(supervisorMachineCtx.VSphereMachine.Status.Initialization.Provisioned, false) {
-		log.Info("VSphereMachine provisioning complete")
+		v.LogRateLimiter.Forget(waitingForVirtualMachineKey(supervisorMachineCtx.VSphereMachine, ""))
+		log.Info(fmt.Sprintf("VSphereMachine %s provisioning completed", supervisorMachineCtx.VSphereMachine.Name), "duration", time.Since(machineCtx.GetVSphereMachine().GetCreationTimestamp().Time).Truncate(time.Second/10))
 	}
-	supervisorMachineCtx.VSphereMachine.Status.Initialization.Provisioned = ptr.To(true)
+	supervisorMachineCtx.VSphereMachine.Status.Initialization.Provisioned = new(true)
 	deprecatedv1beta1conditions.MarkTrue(supervisorMachineCtx.VSphereMachine, infrav1.VMProvisionedV1Beta1Condition)
 	conditions.Set(supervisorMachineCtx.VSphereMachine, metav1.Condition{
 		Type:   infrav1.VSphereMachineVirtualMachineProvisionedCondition,
@@ -478,6 +461,100 @@ func (v *VmopMachineService) ReconcileNormal(ctx context.Context, machineCtx cap
 		Reason: infrav1.VSphereMachineVirtualMachineProvisionedReason,
 	})
 	return false, nil
+}
+
+// waitingForVirtualMachineKey identifies the wait of a VSphereMachine for its VirtualMachine to be provisioned.
+// Note: The step is a value, so a change of the step is logged immediately while the duration still counts from the first wait;
+// the key is forgotten once the VSphereMachine is provisioned.
+func waitingForVirtualMachineKey(vSphereMachine client.Object, step string) logutil.Key {
+	return logutil.NewKey("WaitingForVirtualMachine", logutil.WithObjects(vSphereMachine), logutil.WithValues(step))
+}
+
+func getAffinitySpec(mdName string, otherMDNames []string, antiAffinity vmwarev1.VMAntiAffinitySpec) vmoprvhub.AffinitySpec {
+	affinitySpec := vmoprvhub.AffinitySpec{
+		VMAffinity: &vmoprvhub.VMAffinitySpec{
+			// Place VMs in the same MachineDeployment in the same zone.
+			RequiredDuringSchedulingPreferredDuringExecution: []vmoprvhub.VMAffinityTerm{
+				{
+					LabelSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{
+							clusterv1.MachineDeploymentNameLabel: mdName,
+						},
+					},
+					TopologyKey: corev1.LabelTopologyZone,
+				},
+			},
+		},
+		VMAntiAffinity: &vmoprvhub.VMAntiAffinitySpec{},
+	}
+
+	// Apply the VM-VM anti-affinity configuration at host level per user intent if specified.
+	// Otherwise, fall back to CAPV default settings.
+	if feature.Gates.Enabled(feature.WorkerStrictAntiAffinity) && antiAffinity.IsDefined() {
+		if antiAffinity.RequiredDuringSchedulingRequiredDuringExecution != nil {
+			terms := make([]vmoprvhub.VMAffinityTerm, 0, len(*antiAffinity.RequiredDuringSchedulingRequiredDuringExecution))
+			for _, term := range *antiAffinity.RequiredDuringSchedulingRequiredDuringExecution {
+				terms = append(terms, vmoprvhub.VMAffinityTerm{
+					LabelSelector: term.LabelSelector.DeepCopy(),
+					TopologyKey:   term.TopologyKey,
+				})
+			}
+			affinitySpec.VMAntiAffinity.RequiredDuringSchedulingRequiredDuringExecution = terms
+		}
+
+		if antiAffinity.RequiredDuringSchedulingPreferredDuringExecution != nil {
+			terms := make([]vmoprvhub.VMAffinityTerm, 0, len(*antiAffinity.RequiredDuringSchedulingPreferredDuringExecution))
+			for _, term := range *antiAffinity.RequiredDuringSchedulingPreferredDuringExecution {
+				terms = append(terms, vmoprvhub.VMAffinityTerm{
+					LabelSelector: term.LabelSelector.DeepCopy(),
+					TopologyKey:   term.TopologyKey,
+				})
+			}
+			affinitySpec.VMAntiAffinity.RequiredDuringSchedulingPreferredDuringExecution = terms
+		}
+
+		if antiAffinity.PreferredDuringSchedulingPreferredDuringExecution != nil {
+			terms := make([]vmoprvhub.VMAffinityTerm, 0, len(*antiAffinity.PreferredDuringSchedulingPreferredDuringExecution))
+			for _, term := range *antiAffinity.PreferredDuringSchedulingPreferredDuringExecution {
+				terms = append(terms, vmoprvhub.VMAffinityTerm{
+					LabelSelector: term.LabelSelector.DeepCopy(),
+					TopologyKey:   term.TopologyKey,
+				})
+			}
+			affinitySpec.VMAntiAffinity.PreferredDuringSchedulingPreferredDuringExecution = terms
+		}
+	} else {
+		// Prefer different hosts for VMs in the same MachineDeployment.
+		affinitySpec.VMAntiAffinity.PreferredDuringSchedulingPreferredDuringExecution = []vmoprvhub.VMAffinityTerm{
+			{
+				LabelSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{
+						clusterv1.MachineDeploymentNameLabel: mdName,
+					},
+				},
+				TopologyKey: corev1.LabelHostname,
+			},
+		}
+	}
+	if len(otherMDNames) > 0 {
+		// Prefer different zones for VMs in different MachineDeployments.
+		affinitySpec.VMAntiAffinity.PreferredDuringSchedulingPreferredDuringExecution = append(
+			affinitySpec.VMAntiAffinity.PreferredDuringSchedulingPreferredDuringExecution,
+			vmoprvhub.VMAffinityTerm{
+				LabelSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{
+							Key:      clusterv1.MachineDeploymentNameLabel,
+							Operator: metav1.LabelSelectorOpIn,
+							Values:   otherMDNames,
+						},
+					},
+				},
+				TopologyKey: corev1.LabelTopologyZone,
+			},
+		)
+	}
+	return affinitySpec
 }
 
 // virtualMachineObjectKey returns the object key of the VirtualMachine.
@@ -531,6 +608,8 @@ func (v *VmopMachineService) GetHostInfo(ctx context.Context, machineCtx capvcon
 }
 
 func (v *VmopMachineService) reconcileVMOperatorVM(ctx context.Context, supervisorMachineCtx *vmware.SupervisorMachineContext, vmOperatorVM *vmoprvhub.VirtualMachine, affinityInfo *affinityInfo) error {
+	log := ctrl.LoggerFrom(ctx)
+
 	// All Machine resources should define the version of Kubernetes to use.
 	if supervisorMachineCtx.Machine.Spec.Version == "" {
 		return pkgerrors.Errorf(
@@ -575,7 +654,10 @@ func (v *VmopMachineService) reconcileVMOperatorVM(ctx context.Context, supervis
 	if vmOperatorVM.Spec.StorageClass == "" {
 		vmOperatorVM.Spec.StorageClass = supervisorMachineCtx.VSphereMachine.Spec.StorageClass
 	}
-	vmOperatorVM.Spec.PowerState = vmoprvhub.VirtualMachinePowerStateOn
+	// DRS controls power state during host maintenance.
+	if !supervisorMachineCtx.IsHostInMaintenance() {
+		vmOperatorVM.Spec.PowerState = vmoprvhub.VirtualMachinePowerStateOn
+	}
 	if vmOperatorVM.Spec.Reserved == nil {
 		vmOperatorVM.Spec.Reserved = &vmoprvhub.VirtualMachineReservedSpec{}
 	}
@@ -620,7 +702,7 @@ func (v *VmopMachineService) reconcileVMOperatorVM(ctx context.Context, supervis
 	// Not all network providers (for example, NSX-VPC) provide support for VM
 	// readiness probes. The flag PerformsVMReadinessProbe is used to determine
 	// whether a VM readiness probe should be conducted.
-	if v.ConfigureControlPlaneVMReadinessProbe && infrautilv1.IsControlPlaneMachine(supervisorMachineCtx.Machine) && ptr.Deref(supervisorMachineCtx.Cluster.Status.Initialization.ControlPlaneInitialized, false) {
+	if supervisorMachineCtx.ConfigureControlPlaneVMReadinessProbe && infrautilv1.IsControlPlaneMachine(supervisorMachineCtx.Machine) && ptr.Deref(supervisorMachineCtx.Cluster.Status.Initialization.ControlPlaneInitialized, false) {
 		vmOperatorVM.Spec.ReadinessProbe = &vmoprvhub.VirtualMachineReadinessProbeSpec{
 			TCPSocket: &vmoprvhub.TCPSocketAction{
 				Port: intstr.FromInt(defaultAPIBindPort),
@@ -631,7 +713,9 @@ func (v *VmopMachineService) reconcileVMOperatorVM(ctx context.Context, supervis
 	// Assign the VM's labels.
 	vmOperatorVM.Labels = getVMLabels(supervisorMachineCtx, vmOperatorVM.Labels, affinityInfo)
 
-	addResourcePolicyAnnotations(supervisorMachineCtx, vmOperatorVM)
+	if err := v.reconcileResourcePolicyAnnotations(ctx, supervisorMachineCtx, vmOperatorVM, vmExists); err != nil {
+		return err
+	}
 
 	if err := v.addVolumes(ctx, supervisorMachineCtx, vmOperatorVM); err != nil {
 		return err
@@ -666,7 +750,7 @@ func (v *VmopMachineService) reconcileVMOperatorVM(ctx context.Context, supervis
 	// Note: no matter of the different placement behaviour, we are setting affinity rules on all machines for consistency.
 	if affinityInfo != nil {
 		// Only set spec.affinity on create as the field is immutable.
-		if vmOperatorVM.CreationTimestamp.IsZero() {
+		if !vmExists {
 			vmOperatorVM.Spec.Affinity = &affinityInfo.affinitySpec
 		}
 		if vmOperatorVM.Spec.GroupName == "" {
@@ -686,6 +770,7 @@ func (v *VmopMachineService) reconcileVMOperatorVM(ctx context.Context, supervis
 	}
 
 	if !vmExists {
+		log.Info(fmt.Sprintf("Creating VirtualMachine %s", vmOperatorVM.Name))
 		if err := v.Client.Create(ctx, vmOperatorVM); err != nil {
 			return err
 		}
@@ -694,6 +779,7 @@ func (v *VmopMachineService) reconcileVMOperatorVM(ctx context.Context, supervis
 		if err != nil {
 			return pkgerrors.Wrapf(err, "failed to create patch for VirtualMachine object")
 		}
+		log.Info(fmt.Sprintf("Patching VirtualMachine %s", vmOperatorVM.Name))
 		if err := v.Client.Patch(ctx, vmOperatorVM, patch); err != nil {
 			return pkgerrors.Wrapf(err, "failed to patch VirtualMachine object")
 		}
@@ -728,11 +814,11 @@ func (v *VmopMachineService) reconcileNetwork(supervisorMachineCtx *vmware.Super
 				if vmIface.IP.DHCP != nil {
 					dhcp = vmwarev1.VSphereMachineNetworkDHCPStatus{
 						IP4: vmwarev1.VSphereMachineNetworkDHCPOptionsStatus{
-							Enabled: ptr.To(vmIface.IP.DHCP.IP4.Enabled),
+							Enabled: new(vmIface.IP.DHCP.IP4.Enabled),
 							Config:  convertKeyValueSlice(vmIface.IP.DHCP.IP4.Config),
 						},
 						IP6: vmwarev1.VSphereMachineNetworkDHCPOptionsStatus{
-							Enabled: ptr.To(vmIface.IP.DHCP.IP6.Enabled),
+							Enabled: new(vmIface.IP.DHCP.IP6.Enabled),
 							Config:  convertKeyValueSlice(vmIface.IP.DHCP.IP6.Config),
 						},
 					}
@@ -756,7 +842,7 @@ func (v *VmopMachineService) reconcileNetwork(supervisorMachineCtx *vmware.Super
 			// set DNS
 			if vmIface.DNS != nil {
 				iface.DNS = vmwarev1.VSphereMachineNetworkDNSStatus{
-					DHCP:          ptr.To(vmIface.DNS.DHCP),
+					DHCP:          new(vmIface.DNS.DHCP),
 					DomainName:    vmIface.DNS.DomainName,
 					HostName:      vmIface.DNS.HostName,
 					Nameservers:   vmIface.DNS.Nameservers,
@@ -831,9 +917,33 @@ func (v *VmopMachineService) getVirtualMachinesInCluster(ctx context.Context, su
 	return vms, nil
 }
 
-// Helper function to add annotations to indicate which tag vm-operator should add as well as which clusterModule VM
-// should be associated.
-func addResourcePolicyAnnotations(supervisorMachineCtx *vmware.SupervisorMachineContext, vm *vmoprvhub.VirtualMachine) {
+// reconcileResourcePolicyAnnotations reconciles anti-affinity and cluster module
+// group (CMG) annotations. Legacy cluster-module-group-based anti-affinity implementation
+// consumes them, however, modern compute-policy-based anti-affinity doesn't rely on them
+// but uses spec.affinity configuration.
+//
+// Control plane VMs continue to use legacy cluster-module-group-based anti-affinity.
+// Worker VMs continue to use legacy cluster-module-group-based anti-affinity when
+// WorkerStrictAntiAffinity is disabled.
+//
+// When WorkerStrictAntiAffinity is enabled, worker VMs will be migrated to modern
+// compute-policy-based anti-affinity gradually:
+//   - Existing worker VMs keep their annotations, since they're already placed.
+//   - If the resource policy has no legacy worker CMG, new VMs do not need legacy
+//     annotations. This is the case for clusters created with the feature enabled.
+//   - If the policy has a legacy worker CMG, this is the case for clusters created
+//     when the feature is disabled. We check the non-terminating VMs in the
+//     same MachineDeployment and namespace. New VMs still need legacy annotations
+//     if any of those VMs has no spec.affinity. Once all of them have spec.affinity,
+//     or none remain, we no longer add legacy annotations to new VMs, since new workers
+//     no longer join the legacy group.
+//     If the Machine has no MachineDeployment label, we cannot check its existing
+//     VMs, so we keep the legacy annotations as a fallback.
+//
+// This allows migration as workers are replaced. We keep legacy annotations, which allows new VMs
+// to share legacy group with VMs that do not have spec.affinity yet. After VMs within a MachineDeployment
+// all have spec.affinity, we can stop using legacy annotations for new VMs.
+func (v *VmopMachineService) reconcileResourcePolicyAnnotations(ctx context.Context, supervisorMachineCtx *vmware.SupervisorMachineContext, vm *vmoprvhub.VirtualMachine, vmExists bool) error {
 	annotations := vm.ObjectMeta.GetAnnotations()
 	if annotations == nil {
 		annotations = make(map[string]string)
@@ -842,38 +952,180 @@ func addResourcePolicyAnnotations(supervisorMachineCtx *vmware.SupervisorMachine
 	if infrautilv1.IsControlPlaneMachine(supervisorMachineCtx.Machine) {
 		annotations[ProviderTagsAnnotationKey] = ControlPlaneVMVMAntiAffinityTagValue
 		annotations[ClusterModuleNameAnnotationKey] = ControlPlaneVMClusterModuleGroupName
-	} else {
-		annotations[ProviderTagsAnnotationKey] = WorkerVMVMAntiAffinityTagValue
-		annotations[ClusterModuleNameAnnotationKey] = getMachineDeploymentNameForCluster(supervisorMachineCtx.Cluster)
+		vm.ObjectMeta.SetAnnotations(annotations)
+		return nil
 	}
 
-	vm.ObjectMeta.SetAnnotations(annotations)
+	if !feature.Gates.Enabled(feature.WorkerStrictAntiAffinity) {
+		annotations[ProviderTagsAnnotationKey] = WorkerVMVMAntiAffinityTagValue
+		annotations[ClusterModuleNameAnnotationKey] = getMachineDeploymentNameForCluster(supervisorMachineCtx.Cluster)
+		vm.ObjectMeta.SetAnnotations(annotations)
+		return nil
+	}
+
+	// Preserve placement annotations on existing workers during migration.
+	if vmExists {
+		return nil
+	}
+
+	vmSetRP := &vmoprvhub.VirtualMachineSetResourcePolicy{}
+	key := client.ObjectKey{
+		Namespace: supervisorMachineCtx.Cluster.Namespace,
+		Name:      supervisorMachineCtx.Cluster.Name,
+	}
+	if err := v.Client.Get(ctx, key, vmSetRP); err != nil {
+		return pkgerrors.Wrapf(err, "error getting VirtualMachineSetResourcePolicy %s/%s", key.Namespace, key.Name)
+	}
+
+	hasWorkerCMG := false
+	legacyWorkerCMG := getMachineDeploymentNameForCluster(supervisorMachineCtx.Cluster)
+	if slices.Contains(vmSetRP.Spec.ClusterModuleGroups, legacyWorkerCMG) {
+		hasWorkerCMG = true
+	}
+
+	// If the policy has no legacy worker group, there is no need to add legacy annotations.
+	if !hasWorkerCMG {
+		return nil
+	}
+
+	mdName := supervisorMachineCtx.Machine.Labels[clusterv1.MachineDeploymentNameLabel]
+	if mdName == "" {
+		// We cannot check the MachineDeployment's existing VMs without its name,
+		// so keep the legacy annotations.
+		annotations[ProviderTagsAnnotationKey] = WorkerVMVMAntiAffinityTagValue
+		annotations[ClusterModuleNameAnnotationKey] = legacyWorkerCMG
+		vm.ObjectMeta.SetAnnotations(annotations)
+		return nil
+	}
+
+	vmList := &vmoprvhub.VirtualMachineList{}
+	if err := v.Client.List(ctx, vmList,
+		client.InNamespace(supervisorMachineCtx.Cluster.Namespace),
+		client.MatchingLabels{clusterv1.MachineDeploymentNameLabel: mdName},
+	); err != nil {
+		return pkgerrors.Wrapf(err, "error listing VirtualMachines for MachineDeployment %s", mdName)
+	}
+
+	// Check if the existing VMs in this MachineDeployment still need legacy anti-affinity.
+	// We only get here when creating a VM, so the new VM is not in the list.
+	// Ignore VMs that are being deleted so they do not keep replacement VMs on legacy
+	// placement. Their deletion timestamp does not mean they have been removed from vCenter.
+	allHaveAffinity := true
+	for _, item := range vmList.Items {
+		if !item.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if item.Spec.Affinity == nil {
+			allHaveAffinity = false
+			break
+		}
+	}
+
+	// Keep legacy annotations on the new VM while there are VMs without spec.affinity
+	// in the MachineDeployment. If all non-terminating VMs have spec.affinity, or none
+	// remain, we do not add legacy annotations.
+	if !allHaveAffinity {
+		annotations[ProviderTagsAnnotationKey] = WorkerVMVMAntiAffinityTagValue
+		annotations[ClusterModuleNameAnnotationKey] = legacyWorkerCMG
+		vm.ObjectMeta.SetAnnotations(annotations)
+	}
+
+	return nil
 }
 
 func volumeName(machine *vmwarev1.VSphereMachine, volume vmwarev1.VSphereMachineVolume) string {
 	return machine.Name + "-" + volume.Name
 }
 
-// addVolume ensures volume is included in vm.Spec.Volumes.
-func addVolume(vm *vmoprvhub.VirtualMachine, name string) {
-	for _, volume := range vm.Spec.Volumes {
+// addVolume ensures a volume with the given ClaimName is included in
+// vm.Spec.Volumes with the parameters derived from the VSphereMachineVolume.
+//
+// If a volume with the same ClaimName already exists, the fields CAPV
+// manages are updated in place so that spec changes propagate on reconcile,
+// while fields left unset on the VSphereMachine volume are preserved rather than cleared.
+func addVolume(vm *vmoprvhub.VirtualMachine, name string, source vmwarev1.VSphereMachineVolume) {
+	volumeControllerParametersEnabled := feature.Gates.Enabled(feature.VolumeControllerParameters)
+
+	for i, volume := range vm.Spec.Volumes {
 		claim := volume.PersistentVolumeClaim
-		if claim != nil && claim.ClaimName == name {
-			return // volume already present in the spec
+		if claim == nil || claim.ClaimName != name {
+			continue
 		}
+
+		// ReadOnly and the controller parameters are only handled when the
+		// VolumeControllerParameters feature gate is enabled. InstanceVolumeClaim
+		// and any controller parameter left unset on the VSphereMachine volume are
+		// preserved as-is
+		if volumeControllerParametersEnabled {
+			claim.ReadOnly = ptr.Deref(source.ReadOnly, false)
+
+			if source.ControllerBusNumber != nil {
+				vm.Spec.Volumes[i].ControllerBusNumber = source.ControllerBusNumber
+			}
+			if source.UnitNumber != nil {
+				vm.Spec.Volumes[i].UnitNumber = source.UnitNumber
+			}
+			if source.Removable != nil {
+				vm.Spec.Volumes[i].Removable = source.Removable
+			}
+
+			// Only set string enum fields when non-empty so vm-operator defaults
+			// apply for the zero value, and so an already-set value is not
+			// cleared when the VSphereMachine volume leaves the field unset.
+			if source.ApplicationType != "" {
+				vm.Spec.Volumes[i].ApplicationType = vmoprvhub.VolumeApplicationType(source.ApplicationType)
+			}
+			if source.ControllerType != "" {
+				vm.Spec.Volumes[i].ControllerType = vmoprvhub.VirtualControllerType(source.ControllerType)
+			}
+			if source.DiskMode != "" {
+				vm.Spec.Volumes[i].DiskMode = vmoprvhub.VolumeDiskMode(source.DiskMode)
+			}
+			if source.SharingMode != "" {
+				vm.Spec.Volumes[i].SharingMode = vmoprvhub.VolumeSharingMode(source.SharingMode)
+			}
+		}
+		return
 	}
 
-	vm.Spec.Volumes = append(vm.Spec.Volumes, vmoprvhub.VirtualMachineVolume{
+	// No existing volume found: build and append a new entry from scratch.
+	desired := vmoprvhub.VirtualMachineVolume{
 		Name: name,
 		VirtualMachineVolumeSource: vmoprvhub.VirtualMachineVolumeSource{
 			PersistentVolumeClaim: &vmoprvhub.PersistentVolumeClaimVolumeSource{
 				PersistentVolumeClaimVolumeSource: corev1.PersistentVolumeClaimVolumeSource{
 					ClaimName: name,
-					ReadOnly:  false,
 				},
 			},
 		},
-	})
+	}
+
+	// The volume controller parameters below are only understood by
+	// vm-operator v1alpha5+ and are only handled when the VolumeControllerParameters
+	// feature gate is enabled.
+	if volumeControllerParametersEnabled {
+		desired.PersistentVolumeClaim.ReadOnly = ptr.Deref(source.ReadOnly, false)
+		desired.ControllerBusNumber = source.ControllerBusNumber
+		desired.UnitNumber = source.UnitNumber
+		desired.Removable = source.Removable
+
+		// Only set string enum fields when non-empty so vm-operator defaults apply
+		// for the zero value.
+		if source.ApplicationType != "" {
+			desired.ApplicationType = vmoprvhub.VolumeApplicationType(source.ApplicationType)
+		}
+		if source.ControllerType != "" {
+			desired.ControllerType = vmoprvhub.VirtualControllerType(source.ControllerType)
+		}
+		if source.DiskMode != "" {
+			desired.DiskMode = vmoprvhub.VolumeDiskMode(source.DiskMode)
+		}
+		if source.SharingMode != "" {
+			desired.SharingMode = vmoprvhub.VolumeSharingMode(source.SharingMode)
+		}
+	}
+
+	vm.Spec.Volumes = append(vm.Spec.Volumes, desired)
 }
 
 func (v *VmopMachineService) addVolumes(ctx context.Context, supervisorMachineCtx *vmware.SupervisorMachineContext, vm *vmoprvhub.VirtualMachine) error {
@@ -951,7 +1203,7 @@ func (v *VmopMachineService) addVolumes(ctx context.Context, supervisorMachineCt
 				pvc.Name)
 		}
 
-		addVolume(vm, pvc.Name)
+		addVolume(vm, pvc.Name, volume)
 	}
 
 	return nil
@@ -966,9 +1218,7 @@ func getVMLabels(supervisorMachineCtx *vmware.SupervisorMachineContext, vmLabels
 	// Get the labels for the VM that differ based on the cluster role of
 	// the Kubernetes node hosted on this VM.
 	clusterRoleLabels := clusterRoleVMLabels(supervisorMachineCtx.GetClusterContext(), infrautilv1.IsControlPlaneMachine(supervisorMachineCtx.Machine))
-	for k, v := range clusterRoleLabels {
-		vmLabels[k] = v
-	}
+	maps.Copy(vmLabels, clusterRoleLabels)
 
 	// Set the labels that determine the VM's placement.
 	// Note: if the failureDomain is not set, auto placement will happen according to affinity rules on VM during initial Cluster creation.
@@ -980,9 +1230,7 @@ func getVMLabels(supervisorMachineCtx *vmware.SupervisorMachineContext, vmLabels
 		failureDomain = affinityInfo.failureDomain
 	}
 	topologyLabels := getTopologyLabels(supervisorMachineCtx, failureDomain)
-	for k, v := range topologyLabels {
-		vmLabels[k] = v
-	}
+	maps.Copy(vmLabels, topologyLabels)
 
 	// Ensure the VM has a label that can be used when searching for
 	// resources associated with the target cluster.
@@ -1038,7 +1286,7 @@ func getPolicies(supervisorMachineCtx *vmware.SupervisorMachineContext) []vmoprv
 	return result
 }
 
-// getMachineDeploymentName returns the MachineDeployment name for a Cluster.
+// getMachineDeploymentNameForCluster returns the MachineDeployment name for a Cluster.
 // This is also the name used by VSphereMachineTemplate and KubeadmConfigTemplate.
 func getMachineDeploymentNameForCluster(cluster *clusterv1.Cluster) string {
 	return fmt.Sprintf("%s-workers-0", cluster.Name)

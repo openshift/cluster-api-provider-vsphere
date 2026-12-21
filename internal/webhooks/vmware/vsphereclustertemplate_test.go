@@ -18,12 +18,12 @@ package vmware
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	vmwarev1 "sigs.k8s.io/cluster-api-provider-vsphere/api/supervisor/v1beta2"
 	"sigs.k8s.io/cluster-api-provider-vsphere/pkg/manager"
@@ -50,7 +50,7 @@ func TestVSphereClusterTemplate_ValidateCreate(t *testing.T) {
 			name: "successful creation with nsxVPC and createSubnetSet is true and MultiNetworks enabled",
 			template: createVSphereClusterTemplate("test-template", vmwarev1.Network{
 				NSXVPC: vmwarev1.NSXVPC{
-					CreateSubnetSet: ptr.To(true),
+					CreateSubnetSet: new(true),
 				},
 			}, vmwarev1.FailureDomainsSpec{}),
 			networkProvider: manager.NSXVPCNetworkProvider,
@@ -61,7 +61,7 @@ func TestVSphereClusterTemplate_ValidateCreate(t *testing.T) {
 			name: "failed creation with nsxVPC and createSubnetSet is true but MultiNetworks disabled",
 			template: createVSphereClusterTemplate("test-template", vmwarev1.Network{
 				NSXVPC: vmwarev1.NSXVPC{
-					CreateSubnetSet: ptr.To(true),
+					CreateSubnetSet: new(true),
 				},
 			}, vmwarev1.FailureDomainsSpec{}),
 			networkProvider: manager.NSXVPCNetworkProvider,
@@ -74,7 +74,7 @@ func TestVSphereClusterTemplate_ValidateCreate(t *testing.T) {
 			name: "failed creation with nsxVPC and createSubnetSet is false but MultiNetworks disabled",
 			template: createVSphereClusterTemplate("test-template", vmwarev1.Network{
 				NSXVPC: vmwarev1.NSXVPC{
-					CreateSubnetSet: ptr.To(false),
+					CreateSubnetSet: new(false),
 				},
 			}, vmwarev1.FailureDomainsSpec{}),
 			networkProvider: manager.NSXVPCNetworkProvider,
@@ -96,27 +96,38 @@ func TestVSphereClusterTemplate_ValidateCreate(t *testing.T) {
 			name: "failed creation with nsxVPC when network provider is vsphere-network",
 			template: createVSphereClusterTemplate("test-template", vmwarev1.Network{
 				NSXVPC: vmwarev1.NSXVPC{
-					CreateSubnetSet: ptr.To(true),
+					CreateSubnetSet: new(true),
 				},
 			}, vmwarev1.FailureDomainsSpec{}),
 			networkProvider: manager.VDSNetworkProvider,
 			featureGates:    map[string]bool{"MultiNetworks": true},
 			wantErr:         true,
 			errType:         &apierrors.StatusError{},
-			errMsg:          "nsxVPC can only be set when network provider is NSX-VPC",
+			errMsg:          fmt.Sprintf("nsxVPC can only be set when network provider is %s", manager.NSXVPCNetworkProvider),
+		},
+		{
+			name: "gate on: nsxVPC check is skipped for cluster templates",
+			template: createVSphereClusterTemplate("test-template", vmwarev1.Network{
+				NSXVPC: vmwarev1.NSXVPC{
+					CreateSubnetSet: new(true),
+				},
+			}, vmwarev1.FailureDomainsSpec{}),
+			networkProvider: manager.VDSNetworkProvider,
+			featureGates:    map[string]bool{"MultiNetworks": true, "ClusterNetworkProvider": true},
+			wantErr:         false,
 		},
 		{
 			name: "failed creation with nsxVPC when network provider is NSX",
 			template: createVSphereClusterTemplate("test-template", vmwarev1.Network{
 				NSXVPC: vmwarev1.NSXVPC{
-					CreateSubnetSet: ptr.To(false),
+					CreateSubnetSet: new(false),
 				},
 			}, vmwarev1.FailureDomainsSpec{}),
 			networkProvider: manager.NSXNetworkProvider,
 			featureGates:    map[string]bool{"MultiNetworks": true},
 			wantErr:         true,
 			errType:         &apierrors.StatusError{},
-			errMsg:          "nsxVPC can only be set when network provider is NSX-VPC",
+			errMsg:          fmt.Sprintf("nsxVPC can only be set when network provider is %s", manager.NSXVPCNetworkProvider),
 		},
 		{
 			name: "successful creation with valid control plane selector and feature gate enabled",
@@ -181,7 +192,7 @@ func TestVSphereClusterTemplate_ValidateCreate(t *testing.T) {
 			setupFeatureGates(t, tc.featureGates)
 
 			webhook := &VSphereClusterTemplate{
-				NetworkProvider: tc.networkProvider,
+				NetworkProviderFactory: newTestNetworkProviderFactory(t, tc.networkProvider),
 			}
 
 			_, err := webhook.ValidateCreate(context.Background(), tc.template)
@@ -245,7 +256,7 @@ func TestVSphereClusterTemplate_ValidateUpdate(t *testing.T) {
 			setupFeatureGates(t, tc.featureGates)
 
 			webhook := &VSphereClusterTemplate{
-				NetworkProvider: tc.networkProvider,
+				NetworkProviderFactory: newTestNetworkProviderFactory(t, tc.networkProvider),
 			}
 
 			_, err := webhook.ValidateUpdate(context.Background(), tc.oldTemplate, tc.newTemplate)
@@ -267,7 +278,7 @@ func TestVSphereClusterTemplate_ValidateUpdate(t *testing.T) {
 func TestVSphereClusterTemplate_ValidateDelete(t *testing.T) {
 	g := NewWithT(t)
 
-	webhook := &VSphereClusterTemplate{}
+	webhook := &VSphereClusterTemplate{NetworkProviderFactory: newTestNetworkProviderFactory(t, manager.VDSNetworkProvider)}
 	template := createVSphereClusterTemplate("test-template", vmwarev1.Network{}, vmwarev1.FailureDomainsSpec{})
 
 	warnings, err := webhook.ValidateDelete(context.Background(), template)

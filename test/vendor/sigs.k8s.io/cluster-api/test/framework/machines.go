@@ -37,7 +37,7 @@ type WaitForClusterMachineNodeRefsInput struct {
 }
 
 // WaitForClusterMachineNodeRefs waits until all nodes associated with a machine deployment exist.
-func WaitForClusterMachineNodeRefs(ctx context.Context, input WaitForClusterMachineNodeRefsInput, intervals ...interface{}) {
+func WaitForClusterMachineNodeRefs(ctx context.Context, input WaitForClusterMachineNodeRefsInput, intervals ...any) {
 	By("Waiting for the machines' nodes to exist")
 	machines := &clusterv1.MachineList{}
 
@@ -49,13 +49,13 @@ func WaitForClusterMachineNodeRefs(ctx context.Context, input WaitForClusterMach
 			machine := &clusterv1.Machine{}
 			err = input.GetLister.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: m.Name}, machine)
 			if err != nil {
-				return
+				return count, err
 			}
 			if machine.Status.NodeRef.IsDefined() {
 				count++
 			}
 		}
-		return
+		return count, err
 	}, intervals...).Should(Equal(len(machines.Items)), "Timed out waiting for %d nodes to exist", len(machines.Items))
 }
 
@@ -65,7 +65,7 @@ type WaitForClusterMachinesReadyInput struct {
 	Cluster    *clusterv1.Cluster
 }
 
-func WaitForClusterMachinesReady(ctx context.Context, input WaitForClusterMachinesReadyInput, intervals ...interface{}) {
+func WaitForClusterMachinesReady(ctx context.Context, input WaitForClusterMachinesReadyInput, intervals ...any) {
 	By("Waiting for the machines' nodes to be ready")
 	machines := &clusterv1.MachineList{}
 
@@ -77,7 +77,7 @@ func WaitForClusterMachinesReady(ctx context.Context, input WaitForClusterMachin
 			machine := &clusterv1.Machine{}
 			err = input.GetLister.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: m.Name}, machine)
 			if err != nil {
-				return
+				return count, err
 			}
 			if !machine.Status.NodeRef.IsDefined() {
 				continue
@@ -85,13 +85,13 @@ func WaitForClusterMachinesReady(ctx context.Context, input WaitForClusterMachin
 			node := &corev1.Node{}
 			err = input.NodeGetter.Get(ctx, client.ObjectKey{Name: machine.Status.NodeRef.Name}, node)
 			if err != nil {
-				return
+				return count, err
 			}
 			if util.IsNodeReady(node) {
 				count++
 			}
 		}
-		return
+		return count, err
 	}, intervals...).Should(Equal(len(machines.Items)), "Timed out waiting for %d nodes to be ready", len(machines.Items))
 }
 
@@ -99,7 +99,7 @@ type WaitForMachinesReadyInput struct {
 	Lister    Lister
 	Name      string
 	Namespace string
-	Intervals []interface{}
+	Intervals []any
 }
 
 func WaitForMachinesReady(ctx context.Context, input WaitForMachinesReadyInput) {

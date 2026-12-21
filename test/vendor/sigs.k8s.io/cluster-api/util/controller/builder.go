@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -39,7 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	"sigs.k8s.io/cluster-api/feature"
+	"sigs.k8s.io/cluster-api/pkg/features"
 	"sigs.k8s.io/cluster-api/util/cache"
 	predicatesutil "sigs.k8s.io/cluster-api/util/predicates"
 )
@@ -59,6 +60,13 @@ type Builder struct {
 	forObject         client.Object
 	controllerName    string
 	rateLimitInterval time.Duration
+	dynamicCache      DynamicCache
+}
+
+// DynamicCache is a scoped-down interface from dynamiccache.DynamicCache that only has the GetCache func.
+type DynamicCache interface {
+	// GetCache returns a Cache for the given GroupVersionKind.
+	GetCache(ctx context.Context, objGVK schema.GroupVersionKind) (ctrlcache.Cache, bool)
 }
 
 // NewControllerManagedBy returns a new controller builder that will be started by the provided Manager.
@@ -146,10 +154,17 @@ func (blder *Builder) Named(name string) *Builder {
 	return blder
 }
 
+// WithDynamicCache adds the DynamicCache. This is required to allow Defer* methods on the
+// controller to defer until stores in the DynamicCache are up-to-date.
+func (blder *Builder) WithDynamicCache(dynamicCache DynamicCache) *Builder {
+	blder.dynamicCache = dynamicCache
+	return blder
+}
+
 // Controller is the controller-runtime Controller interface with
 // additional methods to defer the next reconcile for a request / object.
 type Controller interface {
-	controller.Controller
+	controller.TypedController[reconcile.Request]
 	DeferNextReconcile(req reconcile.Request, reconcileAfter time.Time)
 	DeferNextReconcileForObject(obj metav1.Object, reconcileAfter time.Time)
 
@@ -170,7 +185,7 @@ func (blder *Builder) Complete(ctx context.Context, r reconcile.TypedReconciler[
 
 // Build builds the Application Controller and returns the Controller it created.
 func (blder *Builder) Build(ctx context.Context, r reconcile.TypedReconciler[reconcile.Request]) (Controller, error) {
-	if feature.Gates.Enabled(feature.ReconcilerRateLimiting) && !feature.Gates.Enabled(feature.PriorityQueue) {
+	if features.Gates.Enabled(features.ReconcilerRateLimiting) && !features.Gates.Enabled(features.PriorityQueue) {
 		return nil, pkgerrors.New("if feature gate ReconcilerRateLimiting is enabled, feature gate PriorityQueue must be enabled as well")
 	}
 
@@ -227,13 +242,10 @@ func (blder *Builder) Build(ctx context.Context, r reconcile.TypedReconciler[rec
 	}
 
 	// Sets the rate limit interval.
-	rateLimitInterval := time.Second
-	if blder.rateLimitInterval > time.Second {
-		rateLimitInterval = blder.rateLimitInterval
-	}
+	rateLimitInterval := max(blder.rateLimitInterval, time.Second)
 
 	var queueRateLimiter *typedItemExponentialFailureRateLimiter[reconcile.Request]
-	if feature.Gates.Enabled(feature.ReconcilerRateLimiting) {
+	if features.Gates.Enabled(features.ReconcilerRateLimiting) {
 		queueRateLimiter = newTypedItemExponentialFailureRateLimiter[reconcile.Request](rateLimitInterval, 5*time.Millisecond, 1000*time.Second)
 		blder.options.RateLimiter = queueRateLimiter
 	}
@@ -245,7 +257,7 @@ func (blder *Builder) Build(ctx context.Context, r reconcile.TypedReconciler[rec
 	reconcileCache := cache.New[reconcileCacheEntry](ctx, cache.DefaultTTL)
 
 	// Create consistencyStore.
-	consistencyStore := newConsistencyStore(blder.mgr.GetScheme(), blder.mgr.GetCache())
+	consistencyStore := newConsistencyStore(blder.mgr.GetScheme(), blder.mgr.GetCache(), blder.dynamicCache)
 
 	c, err := blder.builder.Build(&reconcilerWrapper{
 		name:              controllerName,

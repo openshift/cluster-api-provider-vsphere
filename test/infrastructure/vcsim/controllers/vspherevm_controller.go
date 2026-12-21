@@ -52,6 +52,7 @@ import (
 	vcsimv1 "sigs.k8s.io/cluster-api-provider-vsphere/test/infrastructure/vcsim/api/v1alpha1"
 )
 
+// capvNamespace is the namespace CAPV is deployed in.
 // TODO: implement support for CAPV deployed in arbitrary ns (TBD if we need this).
 const capvNamespace = "capv-system"
 
@@ -177,14 +178,13 @@ func (r *VSphereVMReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 
-	if _, err := r.APIServerMux.WorkloadClusterByResourceGroup(resourceGroup); err != nil {
+	if _, err := r.APIServerMux.GetWorkloadClusterListenerNameByResourceGroup(resourceGroup); err != nil {
 		l := &vcsimv1.ControlPlaneEndpointList{}
 		if err := r.Client.List(ctx, l); err != nil {
 			return ctrl.Result{}, err
 		}
 		found := false
 		for _, c := range l.Items {
-			c := c
 			if c.Status.Host != cluster.Spec.ControlPlaneEndpoint.Host || c.Status.Port != cluster.Spec.ControlPlaneEndpoint.Port {
 				continue
 			}

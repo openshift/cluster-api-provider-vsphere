@@ -64,6 +64,7 @@ const (
 	scaleDeployClusterInSeparateNamespaces = "CAPI_SCALE_DEPLOY_CLUSTER_IN_SEPARATE_NAMESPACES"
 	scaleUseCrossNamespaceClusterClass     = "CAPI_SCALE_USE_CROSS_NAMESPACE_CLUSTER_CLASS"
 
+	// scaleClusterNamePlaceholder and scaleClusterNamespacePlaceholder are the placeholders for the name and namespace of the scale clusters.
 	// Note: Names must consist of lower case alphanumeric characters or '-'.
 	scaleClusterNamePlaceholder      = "scale-cluster-name-placeholder"
 	scaleClusterNamespacePlaceholder = "scale-cluster-namespace-placeholder"
@@ -270,10 +271,10 @@ func ScaleSpec(ctx context.Context, inputGetter func() ScaleSpecInput) {
 			input.AdditionalClusterClassCount, ptr.To[int64](0),
 		)
 		deployClusterInSeparateNamespaces = *cmp.Or(variableAsBool(input.E2EConfig.GetVariableOrEmpty(scaleDeployClusterInSeparateNamespaces)),
-			input.DeployClusterInSeparateNamespaces, ptr.To[bool](false),
+			input.DeployClusterInSeparateNamespaces, new(false),
 		)
 		useCrossNamespaceClusterClass := *cmp.Or(variableAsBool(input.E2EConfig.GetVariableOrEmpty(scaleUseCrossNamespaceClusterClass)),
-			input.UseCrossNamespaceClusterClass, ptr.To[bool](false),
+			input.UseCrossNamespaceClusterClass, new(false),
 		)
 		if useCrossNamespaceClusterClass {
 			Expect(deployClusterInSeparateNamespaces).To(BeTrue(), "deployClusterInSeparateNamespaces must be "+
@@ -833,7 +834,7 @@ func createClusterWorker(ctx context.Context, clusterProxy framework.ClusterProx
 	}
 }
 
-func deleteClusterAndWaitWorker(ctx context.Context, inputChan <-chan string, resultChan chan<- workResult, wg *sync.WaitGroup, clusterProxy framework.ClusterProxy, clusterctlConfigPath string, defaultNamespace string, deployClusterInSeparateNamespaces bool, intervals ...interface{}) {
+func deleteClusterAndWaitWorker(ctx context.Context, inputChan <-chan string, resultChan chan<- workResult, wg *sync.WaitGroup, clusterProxy framework.ClusterProxy, clusterctlConfigPath string, defaultNamespace string, deployClusterInSeparateNamespaces bool, intervals ...any) {
 	defer wg.Done()
 
 	for {
@@ -1024,10 +1025,10 @@ func modifyMachineDeployments(baseClusterTemplateYAML []byte, count int64) []byt
 	cluster := &clusterv1.Cluster{}
 	// Adding v1beta1 scheme and registering the conversion function to allow auto-converting to v1beta2.
 	_ = clusterv1beta1.AddToScheme(scheme)
-	Expect(scheme.AddConversionFunc((*clusterv1beta1.Cluster)(nil), (*clusterv1.Cluster)(nil), func(a, b interface{}, _ conversion.Scope) error {
+	Expect(scheme.AddConversionFunc((*clusterv1beta1.Cluster)(nil), (*clusterv1.Cluster)(nil), func(a, b any, _ conversion.Scope) error {
 		return clusterv1beta1.Convert_v1beta1_Cluster_To_v1beta2_Cluster(a.(*clusterv1beta1.Cluster), b.(*clusterv1.Cluster), nil)
 	})).To(Succeed())
-	Expect(scheme.Convert(&objs[0], cluster, nil)).Should(Succeed())
+	Expect(scheme.Convert(&objs[0], cluster, nil)).To(Succeed())
 
 	// Verify the Cluster Topology.
 	Expect(cluster.Spec.Topology.IsDefined()).To(BeTrue(), "Should be a ClusterClass based Cluster")
@@ -1062,7 +1063,7 @@ func variableAsInt64(variableValue string) *int64 {
 	variableValueInt, err := strconv.ParseInt(variableValue, 10, 64)
 	Expect(err).ToNot(HaveOccurred())
 
-	return ptr.To[int64](variableValueInt)
+	return new(variableValueInt)
 }
 
 func variableAsBool(variableValue string) *bool {
@@ -1073,5 +1074,5 @@ func variableAsBool(variableValue string) *bool {
 	variableValueBool, err := strconv.ParseBool(variableValue)
 	Expect(err).ToNot(HaveOccurred())
 
-	return ptr.To[bool](variableValueBool)
+	return new(variableValueBool)
 }

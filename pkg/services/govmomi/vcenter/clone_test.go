@@ -291,14 +291,14 @@ func TestCreateDataDisks(t *testing.T) {
 					backingInfo := disk.GetVirtualDeviceConfigSpec().Device.GetVirtualDevice().Backing.(*types.VirtualDiskFlatVer2BackingInfo)
 					switch tc.dataDisks[index].ProvisioningMode {
 					case infrav1.ThinProvisioningMode:
-						g.Expect(backingInfo.ThinProvisioned).To(gomega.Equal(types.NewBool(true)))
+						g.Expect(backingInfo.ThinProvisioned).To(gomega.Equal(new(true)))
 						g.Expect(backingInfo.EagerlyScrub).To(gomega.BeNil())
 					case infrav1.ThickProvisioningMode:
-						g.Expect(backingInfo.ThinProvisioned).To(gomega.Equal(types.NewBool(false)))
+						g.Expect(backingInfo.ThinProvisioned).To(gomega.Equal(new(false)))
 						g.Expect(backingInfo.EagerlyScrub).To(gomega.BeNil())
 					case infrav1.EagerlyZeroedProvisioningMode:
-						g.Expect(backingInfo.ThinProvisioned).To(gomega.Equal(types.NewBool(false)))
-						g.Expect(backingInfo.EagerlyScrub).To(gomega.Equal(types.NewBool(true)))
+						g.Expect(backingInfo.ThinProvisioned).To(gomega.Equal(new(false)))
+						g.Expect(backingInfo.EagerlyScrub).To(gomega.Equal(new(true)))
 					default:
 						// If not set, the behaviour may depend on the configuration of the backing datastore.
 					}
@@ -313,7 +313,7 @@ func createAdditionalDisks(devices object.VirtualDeviceList, controller types.Ba
 	disks := devices.SelectByType((*types.VirtualDisk)(nil))
 	primaryDisk := disks[0].(*types.VirtualDisk)
 
-	for i := 0; i < numOfDisks; i++ {
+	for i := range numOfDisks {
 		newDevice := createVirtualDisk(primaryDisk.ControllerKey+1, controller, 10)
 		newUnitNumber := *primaryDisk.UnitNumber + int32(i+1)
 		newDevice.UnitNumber = &newUnitNumber
@@ -328,7 +328,7 @@ func createVirtualDisk(key int32, controller types.BaseVirtualController, diskSi
 			Key: key,
 			Backing: &types.VirtualDiskFlatVer2BackingInfo{
 				DiskMode:        string(types.VirtualDiskModePersistent),
-				ThinProvisioned: types.NewBool(true),
+				ThinProvisioned: new(true),
 				VirtualDeviceFileBackingInfo: types.VirtualDeviceFileBackingInfo{
 					FileName: "",
 				},
@@ -344,9 +344,9 @@ func createVirtualDisk(key int32, controller types.BaseVirtualController, diskSi
 }
 
 func createDataDiskDefinitions(numOfDataDisks int, provisionType *infrav1.ProvisioningMode) []infrav1.VSphereDisk {
-	disks := []infrav1.VSphereDisk{}
+	disks := make([]infrav1.VSphereDisk, 0, numOfDataDisks)
 
-	for i := 0; i < numOfDataDisks; i++ {
+	for i := range numOfDataDisks {
 		disk := infrav1.VSphereDisk{
 			Name:    fmt.Sprintf("disk_%d", i),
 			SizeGiB: 10 * int32(i),

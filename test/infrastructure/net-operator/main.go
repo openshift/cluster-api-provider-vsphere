@@ -69,7 +69,8 @@ var (
 	setupLog       = ctrl.Log.WithName("setup")
 	controllerName = "net-operator-controller-manager"
 
-	// common flags flags.
+	// common flags.
+
 	enableLeaderElection        bool
 	leaderElectionLeaseDuration time.Duration
 	leaderElectionRenewDeadline time.Duration
@@ -85,6 +86,7 @@ var (
 	managerOptions              = flags.ManagerOptions{}
 	logOptions                  = logs.NewOptions()
 	// net operator specific flags.
+
 	networkInterfaceConcurrency int
 	virtualMachineConcurrency   int
 	vmOperatorAPIVersion        string
@@ -260,7 +262,7 @@ func main() {
 	ctx := ctrl.SetupSignalHandler()
 
 	// Check for supervisor VSphereCluster and start controller if found
-	gvr := vmwarev1beta1.GroupVersion.WithResource(reflect.TypeOf(&vmwarev1beta1.VSphereCluster{}).Elem().Name())
+	gvr := vmwarev1beta1.GroupVersion.WithResource(reflect.TypeFor[vmwarev1beta1.VSphereCluster]().Name())
 	supervisorMode, err := isCRDDeployed(mgr, gvr)
 	if err != nil {
 		setupLog.Error(err, "unable to detect supervisor mode")

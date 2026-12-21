@@ -73,7 +73,7 @@ const (
 	// controllers match the desired state specified in the spec.
 	VirtualMachineHardwareControllersVerified = "VirtualMachineHardwareControllersVerified"
 
-	// VirtualMachineConditionExtraConfigSynced status indicates whether a VM's extraConfig
+	// VirtualMachineExtraConfigSynced status indicates whether a VM's extraConfig
 	// (which includes spec.advanced.extraConfig and first-class advanced fields) has been
 	// successfully applied to vSphere. This condition is marked as False/Pending if changes
 	// are detected while the VM is powered on. The changes will be applied the next time the
@@ -84,11 +84,11 @@ const (
 	//  - Some properties can be modified while the VM is running and take effect immediately.
 	//  - Other properties can be modified, but the changes will not be applied until the VM is powered off and then powered on again.
 	//  - A third category of properties requires the VM to be powered off before any modification can even be made.
-	VirtualMachineConditionExtraConfigSynced = "VirtualMachineExtraConfigSynced"
+	VirtualMachineExtraConfigSynced = "VirtualMachineExtraConfigSynced"
 
-	// VirtualMachineConditionNetworkConfigSynced indicates whether the VM's
+	// VirtualMachineNetworkConfigSynced indicates whether the VM's
 	// NIC-level properties (interfaces[].vmxnet3, interfaces[].advancedProperties,
-	// interfaces[].vNUMANodeID) are applied to vSphere.
+	// interfaces[].vnumaNodeID) are applied to vSphere.
 	// This condition is marked as False/Pending if changes are detected while the VM is powered on.
 	// The changes will be applied the next time the VM is in a powered off state.
 	//
@@ -97,7 +97,7 @@ const (
 	//  - Some properties can be modified while the VM is running and take effect immediately.
 	//  - Other properties can be modified, but the changes will not be applied until the VM is powered off and then powered on again.
 	//  - A third category of properties requires the VM to be powered off before any modification can even be made.
-	VirtualMachineConditionNetworkConfigSynced = "VirtualMachineNetworkConfigSynced"
+	VirtualMachineNetworkConfigSynced = "VirtualMachineNetworkConfigSynced"
 
 	// VirtualMachineHardwareVolumesVerified indicates that the VM's hardware
 	// volumes match the desired state specified in the spec.
@@ -116,9 +116,9 @@ const (
 	// not the guest is reporting the expected IP address(es).
 	VirtualMachineGuestNetworkConfigSynced = "VirtualMachineGuestNetworkConfigSynced"
 
-	// VirtualMachineInValidLocation indicates that the VM is in the expected location in the vCenter inventory.
+	// VirtualMachineLocationValid indicates that the VM is in the expected location in the vCenter inventory.
 	// This condition is set when a VM is detected to be in the incorrect folder or resource pool based on its namespace.
-	VirtualMachineInValidLocation = "VirtualMachineInValidLocation"
+	VirtualMachineLocationValid = "VirtualMachineLocationValid"
 
 	// VirtualMachineConditionComputeConfigSynced indicates whether the VM's
 	// compute configuration (spec.resources, spec.cpuAdvanced, spec.memoryAdvanced)
@@ -178,6 +178,55 @@ const (
 	// hardware device configuration does not match the desired state specified
 	// in the spec. This is used for the aggregated condition.
 	VirtualMachineHardwareDeviceConfigMismatchReason = "HardwareDeviceConfigMismatch"
+
+	// VirtualMachinePrerequisiteNotMetReason is used on synced conditions when one or more
+	// spec fields cannot be applied because a prerequisite is not satisfied — for example, a
+	// minimum hardware version requirement or a runtime condition such as a configured vNUMA
+	// topology. The condition message lists every blocked field and why.
+	VirtualMachinePrerequisiteNotMetReason = "PrerequisiteNotMet"
+
+	// VirtualMachinePowerOffRequiredReason is used on synced conditions when the VM is
+	// powered on and pending changes require a power-off to take effect.
+	VirtualMachinePowerOffRequiredReason = "PowerOffRequired"
+
+	// VirtualMachinePowerCyclePendingReason is used on synced conditions when a change
+	// has been applied but takes effect only after a guest power cycle.
+	VirtualMachinePowerCyclePendingReason = "PowerCyclePending"
+
+	// VirtualMachineInfraInMaintenanceReason is used on the PowerStateSynced
+	// condition when VM Operator's attempt to converge spec.powerState fails
+	// because the underlying infrastructure is undergoing maintenance.
+	VirtualMachineInfraInMaintenanceReason = "InfraInMaintenance"
+
+	// VirtualMachineExtraConfigErrorReason indicates that reconciliation of
+	// VirtualMachineExtraConfigSynced failed with an unexpected error.
+	VirtualMachineExtraConfigErrorReason = "ExtraConfigError"
+
+	// VirtualMachineExtraConfigMismatchReason is used on the ExtraConfigSynced
+	// condition when the VM's observed ExtraConfig does not yet match
+	// spec.advanced, but the pending change is neither deferred (see
+	// VirtualMachinePowerOffRequiredReason) nor power-cycle-pending (see
+	// VirtualMachinePowerCyclePendingReason). This is expected to resolve to
+	// True once a later reconcile observes the applied change.
+	VirtualMachineExtraConfigMismatchReason = "ExtraConfigMismatch"
+
+	// VirtualMachineComputeConfigMismatchReason is used on VirtualMachineConditionComputeConfigSynced
+	// when the VM's spec compute fields differ from the live vSphere configuration.
+	// The controller will apply the change on the current or next reconcile loop.
+	VirtualMachineComputeConfigMismatchReason = "ComputeConfigMismatch"
+
+	// VirtualMachineNetworkConfigErrorReason indicates that reconciliation of
+	// VirtualMachineNetworkConfigSynced failed with an unexpected error.
+	VirtualMachineNetworkConfigErrorReason = "NetworkConfigError"
+
+	// VirtualMachineNetworkConfigMismatchReason is used on the
+	// NetworkConfigSynced condition when the VM's observed NIC ExtraConfig
+	// does not yet match spec.network.interfaces, but the pending change is
+	// neither blocked (see VirtualMachinePrerequisiteNotMetReason /
+	// VirtualMachinePowerOffRequiredReason) nor power-cycle-pending (see
+	// VirtualMachinePowerCyclePendingReason). This is expected to resolve to
+	// True once a later reconcile observes the applied change.
+	VirtualMachineNetworkConfigMismatchReason = "NetworkConfigMismatch"
 )
 
 const (
@@ -1175,7 +1224,8 @@ type VirtualMachineSpec struct {
 	// has a field named spec.type. Only ComputePolicy objects with
 	// type=Optional may be applied explicitly to a VM.
 	//
-	// Valid policy types are: ComputePolicy.
+	// Valid policy types are: ComputePolicy, AutomaticVMEvictionPolicy,
+	// BestEffortRestartPolicy, ControlledRebalancingPolicy.
 	Policies []PolicySpec `json:"policies,omitempty"`
 
 	// +optional
@@ -1183,23 +1233,17 @@ type VirtualMachineSpec struct {
 	// Resources describes the desired compute resource allocation for this VM.
 	// When set, these values override the corresponding fields from the
 	// VirtualMachineClass via field-level merge.
-	//
-	// Requires the TelcoVMServiceAPI supervisor capability.
 	Resources *VirtualMachineResourcesSpec `json:"resources,omitempty"`
 
 	// +optional
 
 	// CPUAdvanced describes advanced CPU scheduling and topology configuration
 	// for this VM.
-	//
-	// Requires the TelcoVMServiceAPI supervisor capability.
 	CPUAdvanced *VirtualMachineCPUAdvancedSpec `json:"cpuAdvanced,omitempty"`
 
 	// +optional
 
 	// MemoryAdvanced describes advanced memory configuration for this VM.
-	//
-	// Requires the TelcoVMServiceAPI supervisor capability.
 	MemoryAdvanced *VirtualMachineMemoryAdvancedSpec `json:"memoryAdvanced,omitempty"`
 }
 
@@ -1252,8 +1296,8 @@ type VirtualMachineAdvancedSpec struct {
 	// hyperthreads of the same physical core, improving memory locality for
 	// latency-sensitive workloads.
 	//
-	// When nil, the hypervisor decides the effective value.
-	PreferHTEnabled *bool `json:"preferHTEnabled,omitempty" vmx:"numa.vcpu.preferHT"`
+	// When omitted, vSphere decides the effective value.
+	PreferHTEnabled *bool `json:"preferHtEnabled,omitempty" vmx:"numa.vcpu.preferHT" vmxmode:"powercycle"`
 
 	// +optional
 
@@ -1261,8 +1305,8 @@ type VirtualMachineAdvancedSpec struct {
 	// TLB pressure for memory-intensive workloads such as Telco VNFs.
 	// Cannot be changed while the VM is powered on.
 	//
-	// When nil, the hypervisor decides the effective value.
-	HugePages1GEnabled *bool `json:"hugePages1GEnabled,omitempty" vmx:"sched.mem.lpage.enable1GPage"`
+	// When omitted, vSphere decides the effective value.
+	HugePages1GEnabled *bool `json:"hugePages1GEnabled,omitempty" vmx:"sched.mem.lpage.enable1GPage" vmxmode:"poweroff"`
 
 	// +optional
 
@@ -1270,8 +1314,8 @@ type VirtualMachineAdvancedSpec struct {
 	// using a higher-resolution timer to reduce scheduling jitter for
 	// latency-sensitive workloads. Typically set alongside LatencySensitivity=High.
 	//
-	// When nil, the hypervisor decides the effective value.
-	TimeTrackerLowLatencyEnabled *bool `json:"timeTrackerLowLatencyEnabled,omitempty" vmx:"timeTracker.lowLatency"`
+	// When omitted, vSphere decides the effective value.
+	TimeTrackerLowLatencyEnabled *bool `json:"timeTrackerLowLatencyEnabled,omitempty" vmx:"timeTracker.lowLatency" vmxmode:"powercycle"`
 
 	// +optional
 
@@ -1279,8 +1323,8 @@ type VirtualMachineAdvancedSpec struct {
 	// statistics, reducing scheduler overhead for latency-sensitive workloads.
 	// Typically set alongside LatencySensitivity=High.
 	//
-	// When nil, the hypervisor decides the effective value.
-	CPUAffinityExclusiveNoStatsEnabled *bool `json:"cpuAffinityExclusiveNoStatsEnabled,omitempty" vmx:"sched.cpu.affinity.exclusiveNoStats"`
+	// When omitted, vSphere decides the effective value.
+	CPUAffinityExclusiveNoStatsEnabled *bool `json:"cpuAffinityExclusiveNoStatsEnabled,omitempty" vmx:"sched.cpu.affinity.exclusiveNoStats" vmxmode:"powercycle"`
 
 	// +optional
 
@@ -1288,8 +1332,8 @@ type VirtualMachineAdvancedSpec struct {
 	// disk by the host. Set to false to disable VMX swapping, reducing latency
 	// jitter for memory-sensitive workloads.
 	//
-	// When nil, the hypervisor decides the effective value.
-	VMXSwapEnabled *bool `json:"vmxSwapEnabled,omitempty" vmx:"sched.swap.vmxSwapEnabled"`
+	// When omitted, vSphere decides the effective value.
+	VMXSwapEnabled *bool `json:"vmxSwapEnabled,omitempty" vmx:"sched.swap.vmxSwapEnabled" vmxmode:"powercycle"`
 
 	// +optional
 
@@ -1298,8 +1342,8 @@ type VirtualMachineAdvancedSpec struct {
 	// NUMA node IDs. An empty slice removes any existing affinity constraint.
 	//
 	// This is distinct from per-NIC virtual NUMA node assignment
-	// (interfaces[].vNUMANodeID), which assigns a NIC to a vNUMA node.
-	PNUMANodeAffinity []int32 `json:"pNUMANodeAffinity,omitempty" vmx:"numa.nodeAffinity"`
+	// (interfaces[].vnumaNodeID), which assigns a NIC to a vNUMA node.
+	PNUMANodeAffinity []int32 `json:"pnumaNodeAffinity,omitempty" vmx:"numa.nodeAffinity" vmxmode:"powercycle"`
 
 	// +optional
 	// +listType=map

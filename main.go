@@ -19,6 +19,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -32,7 +33,6 @@ import (
 	vmoprv1alpha2 "github.com/vmware-tanzu/vm-operator/api/v1alpha2"
 	vmoprv1alpha5 "github.com/vmware-tanzu/vm-operator/api/v1alpha5"
 	vmoprv1alpha6 "github.com/vmware-tanzu/vm-operator/api/v1alpha6"
-	"gopkg.in/fsnotify.v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,12 +44,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/logs"
 	logsv1 "k8s.io/component-base/logs/api/v1"
 	_ "k8s.io/component-base/logs/json/register"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/ptr"
 	bootstrapv1 "sigs.k8s.io/cluster-api/api/bootstrap/kubeadm/v1beta2"
 	controlplanev1 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -320,8 +320,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	govmomiGVR := infrav1.GroupVersion.WithResource(reflect.TypeOf(&infrav1.VSphereCluster{}).Elem().Name())
-	supervisorGVR := vmwarev1.GroupVersion.WithResource(reflect.TypeOf(&vmwarev1.VSphereCluster{}).Elem().Name())
+	govmomiGVR := infrav1.GroupVersion.WithResource(reflect.TypeFor[infrav1.VSphereCluster]().Name())
+	supervisorGVR := vmwarev1.GroupVersion.WithResource(reflect.TypeFor[vmwarev1.VSphereCluster]().Name())
 
 	var isSupervisorCRDLoaded, isGovmomiCRDLoaded bool
 	var errGovmomi, errSupervisor error
@@ -348,7 +348,7 @@ func main() {
 		os.Exit(1)
 	}
 	if isGovmomiCRDLoaded && isSupervisorCRDLoaded {
-		err := fmt.Errorf("both supervisor and govmomi CRDs detected (unsupported configuration)")
+		err := errors.New("both supervisor and govmomi CRDs detected (unsupported configuration)")
 		setupLog.Error(err, "Unable to start manager")
 		os.Exit(1)
 	}
@@ -419,6 +419,11 @@ func main() {
 	req, _ = labels.NewRequirement(vmoperator.ClusterSelectorKey, selection.Exists, nil)
 	virtualMachineCacheSelector := labels.NewSelector().Add(*req)
 
+	informerName, err := toolscache.NewInformerName(controllerName)
+	if err != nil {
+		panic("cache.NewInformerName was called twice with the same name, that should never happen")
+	}
+
 	managerOpts.Scheme = runtime.NewScheme()
 	managerOpts.Cache = cache.Options{
 		DefaultNamespaces: watchNamespaces,
@@ -453,7 +458,7 @@ func main() {
 					},
 				}
 				byObject[&clusterv1.MachineSet{}] = cache.ByObject{
-					// Drop data of MachineSets as we only use ownerRefs of MachineSets in clog.AddOwners.
+					// Drop data of MachineSets as we only use ownerRefs of MachineSets in logutil.AddOwners.
 					Transform: func(in any) (any, error) {
 						if m, ok := in.(*clusterv1.MachineSet); ok {
 							m.SetManagedFields(nil)
@@ -495,7 +500,7 @@ func main() {
 			}
 			return byObject
 		}(),
-		NewInformer: capicontrollerutil.NewInformerFunc(managerOpts.Scheme, controllerName),
+		NewInformer: capicontrollerutil.NewInformerFunc(managerOpts.Scheme, informerName),
 	}
 	managerOpts.Client = func() client.Options {
 		// Optimize the cache for supervisor mode. govmomi mode might have different caching requirements
@@ -605,12 +610,18 @@ func main() {
 	managerOpts.AddToManager = addToManager
 	managerOpts.Metrics = *metricsOptions
 	managerOpts.Controller = config.Controller{
-		UsePriorityQueue: ptr.To[bool](feature.Gates.Enabled(feature.PriorityQueue)),
+		UsePriorityQueue: new(feature.Gates.Enabled(feature.PriorityQueue)),
 		// Give the manager more time to sync the caches during startup. This is required
 		// in high scale environments when they are more objects in the system (default is 3m).
 		CacheSyncTimeout: 5 * time.Minute,
 	}
 	managerOpts.Converter = converter
+
+	// Convert legacy --network-provider flag values (NSX, NSX-VPC, vsphere-network)
+	// to canonical PascalCase names before the rest of the codebase sees them.
+	if managerOpts.NetworkProvider != "" {
+		managerOpts.NetworkProvider = manager.ConvertNetworkProviderName(managerOpts.NetworkProvider)
+	}
 
 	mgr, err := manager.New(ctx, managerOpts)
 	if err != nil {
@@ -626,15 +637,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// initialize notifier for capv-manager-bootstrap-credentials
-	watch, err := manager.InitializeWatch(mgr.GetControllerManagerContext(), &managerOpts)
-	if err != nil {
-		setupLog.Error(err, "failed to initialize watch on CAPV credentials file")
-		os.Exit(1)
-	}
-	defer func(watch *fsnotify.Watcher) {
-		_ = watch.Close()
-	}(watch)
 	defer session.Clear()
 }
 
@@ -668,10 +670,10 @@ func setupVAPIControllers(ctx context.Context, controllerCtx *capvcontext.Contro
 		return err
 	}
 
-	if err := controllers.AddClusterControllerToManager(ctx, controllerCtx, mgr, false, concurrency(vSphereClusterConcurrency)); err != nil {
+	if err := controllers.AddClusterControllerToManager(ctx, controllerCtx, mgr, false, concurrency(vSphereClusterConcurrency), nil); err != nil {
 		return err
 	}
-	if err := controllers.AddMachineControllerToManager(ctx, controllerCtx, mgr, false, concurrency(vSphereMachineConcurrency)); err != nil {
+	if err := controllers.AddMachineControllerToManager(ctx, controllerCtx, mgr, false, concurrency(vSphereMachineConcurrency), nil); err != nil {
 		return err
 	}
 	if err := controllers.AddVMControllerToManager(ctx, controllerCtx, mgr, clusterCache, concurrency(vSphereVMConcurrency)); err != nil {
@@ -685,26 +687,40 @@ func setupVAPIControllers(ctx context.Context, controllerCtx *capvcontext.Contro
 }
 
 func setupSupervisorControllers(ctx context.Context, controllerCtx *capvcontext.ControllerManagerContext, mgr ctrlmgr.Manager, clusterCache clustercache.ClusterCache, secretCachingClient client.Client) error {
-	if err := (&vmwarewebhooks.VSphereMachineTemplate{}).SetupWebhookWithManager(mgr, controllerCtx.NetworkProvider); err != nil {
+	// Build a single NetworkProviderFactory based on the ClusterNetworkProvider feature gate.
+	// When enabled, the provider is resolved per-cluster from VSphereCluster.spec.network.provider;
+	// otherwise the static provider built from the --network-provider flag is used.
+	var networkProviderFactory manager.NetworkProviderFactory
+	var err error
+	if feature.Gates.Enabled(feature.ClusterNetworkProvider) {
+		networkProviderFactory, err = manager.NewPerClusterNetworkProviderFactory(ctx, controllerCtx.Client)
+	} else {
+		networkProviderFactory, err = manager.NewStaticNetworkProviderFactory(ctx, controllerCtx.Client, controllerCtx.NetworkProvider)
+	}
+	if err != nil {
+		return pkgerrors.Wrap(err, "failed to create a network provider factory")
+	}
+
+	if err := (&vmwarewebhooks.VSphereMachineTemplate{}).SetupWebhookWithManager(mgr, mgr.GetClient(), networkProviderFactory); err != nil {
 		return err
 	}
-	if err := (&vmwarewebhooks.VSphereMachine{}).SetupWebhookWithManager(mgr, controllerCtx.NetworkProvider); err != nil {
+	if err := (&vmwarewebhooks.VSphereMachine{}).SetupWebhookWithManager(mgr, mgr.GetClient(), networkProviderFactory); err != nil {
 		return err
 	}
-	if err := (&vmwarewebhooks.VSphereClusterTemplate{}).SetupWebhookWithManager(mgr, controllerCtx.NetworkProvider); err != nil {
+	if err := (&vmwarewebhooks.VSphereClusterTemplate{}).SetupWebhookWithManager(mgr, networkProviderFactory); err != nil {
 		return err
 	}
-	if err := (&vmwarewebhooks.VSphereCluster{}).SetupWebhookWithManager(mgr, controllerCtx.NetworkProvider); err != nil {
+	if err := (&vmwarewebhooks.VSphereCluster{}).SetupWebhookWithManager(mgr, networkProviderFactory); err != nil {
 		return err
 	}
 	if err := (&vmwarewebhooks.ProviderServiceAccount{}).SetupWebhookWithManager(mgr); err != nil {
 		return err
 	}
-	if err := controllers.AddClusterControllerToManager(ctx, controllerCtx, mgr, true, concurrency(vSphereClusterConcurrency)); err != nil {
+	if err := controllers.AddClusterControllerToManager(ctx, controllerCtx, mgr, true, concurrency(vSphereClusterConcurrency), networkProviderFactory); err != nil {
 		return err
 	}
 
-	if err := controllers.AddMachineControllerToManager(ctx, controllerCtx, mgr, true, concurrency(vSphereMachineConcurrency)); err != nil {
+	if err := controllers.AddMachineControllerToManager(ctx, controllerCtx, mgr, true, concurrency(vSphereMachineConcurrency), networkProviderFactory); err != nil {
 		return err
 	}
 
@@ -722,7 +738,7 @@ func setupSupervisorControllers(ctx context.Context, controllerCtx *capvcontext.
 		}
 	}
 
-	return vmware.AddServiceDiscoveryControllerToManager(ctx, controllerCtx, mgr, clusterCache, concurrency(serviceDiscoveryConcurrency))
+	return vmware.AddServiceDiscoveryControllerToManager(ctx, controllerCtx, mgr, clusterCache, concurrency(serviceDiscoveryConcurrency), networkProviderFactory)
 }
 
 func setupChecks(mgr ctrlmgr.Manager) {

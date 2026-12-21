@@ -20,6 +20,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -39,16 +40,18 @@ import (
 )
 
 var (
-	boskosHost           string
-	resourceOwner        string
-	resourceType         string
-	resourceName         string
-	vSphereUsername      string
-	vSpherePassword      string
-	vSphereServer        string
-	vSphereTLSThumbprint string
-	vSphereFolder        string
-	vSphereResourcePool  string
+	boskosHost                string
+	resourceOwner             string
+	allowedFolderPrefix       string
+	allowedResourcePoolPrefix string
+	resourceType              string
+	resourceName              string
+	vSphereUsername           string
+	vSpherePassword           string
+	vSphereServer             string
+	vSphereTLSThumbprint      string
+	vSphereFolder             string
+	vSphereResourcePool       string
 )
 
 func main() {
@@ -75,6 +78,8 @@ func setupCommands(ctx context.Context) *cobra.Command {
 	// Note: http://boskos.test-pods.svc.cluster.local is the URL of the service usually used in k8s.io clusters.
 	rootCmd.PersistentFlags().StringVar(&boskosHost, "boskos-host", getOrDefault(os.Getenv("BOSKOS_HOST"), "http://boskos.test-pods.svc.cluster.local"), "Boskos server URL. (can also be set via BOSKOS_HOST env var)")
 	rootCmd.PersistentFlags().StringVar(&resourceOwner, "resource-owner", "", "Owner for the resource.")
+	rootCmd.PersistentFlags().StringVar(&allowedFolderPrefix, "allowed-folder-prefix", "/Datacenter/vm/prow/k8s-infra-e2e-gcp-gcve-project-", "Inventory path prefix the Boskos-supplied \"folder\" user data must be under. Acquire or cleanup is refused for resources whose folder is outside this prefix.")
+	rootCmd.PersistentFlags().StringVar(&allowedResourcePoolPrefix, "allowed-resource-pool-prefix", "/Datacenter/host/k8s-gcve-cluster/Resources/prow/k8s-infra-e2e-gcp-gcve-project-", "Inventory path prefix the Boskos-supplied \"resourcePool\" user data must be under. Acquire or cleanup is refused for resources whose resource pool is outside this prefix.")
 
 	// acquire command
 	acquireCmd := &cobra.Command{
@@ -124,10 +129,10 @@ func runCmd(ctx context.Context) func(cmd *cobra.Command, _ []string) error {
 		log := ctrl.LoggerFrom(ctx)
 
 		if boskosHost == "" {
-			return fmt.Errorf("--boskos-host must be set")
+			return errors.New("--boskos-host must be set")
 		}
 		if resourceOwner == "" {
-			return fmt.Errorf("--resource-owner must be set")
+			return errors.New("--resource-owner must be set")
 		}
 		log = log.WithValues("boskosHost", boskosHost, "resourceOwner", resourceOwner)
 		ctx := ctrl.LoggerInto(ctx, log)
@@ -141,7 +146,7 @@ func runCmd(ctx context.Context) func(cmd *cobra.Command, _ []string) error {
 		switch cmd.Use {
 		case "acquire":
 			if resourceType == "" {
-				return fmt.Errorf("--resource-type must be set")
+				return errors.New("--resource-type must be set")
 			}
 			log := log.WithValues("resourceType", resourceType)
 			ctx := ctrl.LoggerInto(ctx, log)
@@ -149,7 +154,7 @@ func runCmd(ctx context.Context) func(cmd *cobra.Command, _ []string) error {
 			return acquire(ctx, client, resourceType)
 		case "heartbeat":
 			if resourceName == "" {
-				return fmt.Errorf("--resource-name must be set")
+				return errors.New("--resource-name must be set")
 			}
 			log := log.WithValues("resourceName", resourceName)
 			ctx := ctrl.LoggerInto(ctx, log)
@@ -157,31 +162,31 @@ func runCmd(ctx context.Context) func(cmd *cobra.Command, _ []string) error {
 			return heartbeat(ctx, client, resourceName)
 		case "release":
 			if resourceName == "" {
-				return fmt.Errorf("--resource-name must be set")
+				return errors.New("--resource-name must be set")
 			}
 			if vSphereUsername == "" {
 				vSphereUsername = os.Getenv("VSPHERE_USERNAME")
 			}
 			if vSphereUsername == "" {
-				return fmt.Errorf("--vsphere-username or VSPHERE_USERNAME env var must be set")
+				return errors.New("--vsphere-username or VSPHERE_USERNAME env var must be set")
 			}
 			if vSpherePassword == "" {
 				vSpherePassword = os.Getenv("VSPHERE_PASSWORD")
 			}
 			if vSpherePassword == "" {
-				return fmt.Errorf("--vsphere-password or VSPHERE_PASSWORD env var must be set")
+				return errors.New("--vsphere-password or VSPHERE_PASSWORD env var must be set")
 			}
 			if vSphereServer == "" {
-				return fmt.Errorf("--vsphere-server must be set")
+				return errors.New("--vsphere-server must be set")
 			}
 			if vSphereTLSThumbprint == "" {
-				return fmt.Errorf("--vsphere-tls-thumbprint must be set")
+				return errors.New("--vsphere-tls-thumbprint must be set")
 			}
 			if vSphereFolder == "" {
-				return fmt.Errorf("--vsphere-folder must be set")
+				return errors.New("--vsphere-folder must be set")
 			}
 			if vSphereResourcePool == "" {
-				return fmt.Errorf("--vsphere-resource-pool must be set")
+				return errors.New("--vsphere-resource-pool must be set")
 			}
 
 			log := log.WithValues("resourceName", resourceName, "vSphereServer", vSphereServer, "vSphereFolder", vSphereFolder, "vSphereResourcePool", vSphereResourcePool)
@@ -217,10 +222,19 @@ func acquire(ctx context.Context, client *boskos.Client, resourceType string) er
 	}
 	ipPool, hasIPPool := res.UserData.Load("ipPool")
 
+	// Bind the Boskos-server-supplied cleanup roots to the configured
+	// inventory prefixes.
+	if !strings.HasPrefix(folder.(string), allowedFolderPrefix) {
+		return fmt.Errorf("refusing to acquire resource %q: folder %q is outside the allowed prefix %q", res.Name, folder, allowedFolderPrefix)
+	}
+	if !strings.HasPrefix(resourcePool.(string), allowedResourcePoolPrefix) {
+		return fmt.Errorf("refusing to acquire resource %q: resourcePool %q is outside the allowed prefix %q", res.Name, resourcePool, allowedResourcePoolPrefix)
+	}
+
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "export BOSKOS_RESOURCE_NAME=%s\n", res.Name)
-	fmt.Fprintf(&sb, "export BOSKOS_RESOURCE_FOLDER=%s\n", folder)
-	fmt.Fprintf(&sb, "export BOSKOS_RESOURCE_POOL=%s\n", resourcePool)
+	fmt.Fprintf(&sb, "export BOSKOS_RESOURCE_NAME=%s\n", shellQuote(res.Name))
+	fmt.Fprintf(&sb, "export BOSKOS_RESOURCE_FOLDER=%s\n", shellQuote(fmt.Sprintf("%s", folder)))
+	fmt.Fprintf(&sb, "export BOSKOS_RESOURCE_POOL=%s\n", shellQuote(fmt.Sprintf("%s", resourcePool)))
 
 	if hasIPPool {
 		envVars, err := getIPPoolEnvVars(ipPool.(string))
@@ -228,7 +242,7 @@ func acquire(ctx context.Context, client *boskos.Client, resourceType string) er
 			return pkgerrors.Wrapf(err, "failed to calculate IP pool env vars")
 		}
 		for k, v := range envVars {
-			fmt.Fprintf(&sb, "export %s=%s\n", k, v)
+			fmt.Fprintf(&sb, "export %s=%s\n", k, shellQuote(v))
 		}
 	}
 
@@ -259,7 +273,7 @@ type inClusterIPPoolSpec struct {
 func getIPPoolEnvVars(ipPool string) (map[string]string, error) {
 	ipPoolSpec := inClusterIPPoolSpec{}
 	if err := json.Unmarshal([]byte(ipPool), &ipPoolSpec); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal IP pool configuration")
+		return nil, errors.New("failed to unmarshal IP pool configuration")
 	}
 
 	ipSet, err := allIPs(ipPoolSpec.Addresses)
@@ -268,8 +282,7 @@ func getIPPoolEnvVars(ipPool string) (map[string]string, error) {
 	}
 
 	envVars := map[string]string{
-		// We need surrounding '' so the JSON string is preserved correctly.
-		"BOSKOS_RESOURCE_IP_POOL":         fmt.Sprintf("'%s'", ipPool),
+		"BOSKOS_RESOURCE_IP_POOL":         ipPool,
 		"BOSKOS_RESOURCE_IP_POOL_PREFIX":  strconv.Itoa(ipPoolSpec.Prefix),
 		"BOSKOS_RESOURCE_IP_POOL_GATEWAY": ipPoolSpec.Gateway,
 	}
@@ -349,6 +362,13 @@ func release(ctx context.Context, client *boskos.Client, resourceName, vSphereUs
 	log := ctrl.LoggerFrom(ctx)
 	ctx = ctrl.LoggerInto(ctx, log)
 
+	if !strings.HasPrefix(vSphereFolder, allowedFolderPrefix) {
+		return fmt.Errorf("refusing to release resource %q: folder %q is outside the allowed prefix %q", resourceName, vSphereFolder, allowedFolderPrefix)
+	}
+	if !strings.HasPrefix(vSphereResourcePool, allowedResourcePoolPrefix) {
+		return fmt.Errorf("refusing to release resource %q: resourcePool %q is outside the allowed prefix %q", resourceName, vSphereResourcePool, allowedResourcePoolPrefix)
+	}
+
 	log.Info("Releasing resource")
 
 	// Create clients for vSphere.
@@ -392,4 +412,8 @@ func release(ctx context.Context, client *boskos.Client, resourceName, vSphereUs
 	log.Info("Releasing resource as free succeeded")
 
 	return nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

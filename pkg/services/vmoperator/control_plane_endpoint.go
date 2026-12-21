@@ -18,7 +18,9 @@ package vmoperator
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -101,7 +103,7 @@ func (s *CPService) ReconcileControlPlaneEndpointService(ctx context.Context, cl
 	// 3. Validate topology against capabilities
 	if !ipv6DualStackSupported {
 		if ipFamily == util.IPv6SingleStack || ipFamily == util.DualStackIPv4Primary || ipFamily == util.DualStackIPv6Primary {
-			err := fmt.Errorf("IPv6 and DualStack require the IPv6DualStack feature gate, VM Operator v1alpha6+, and a network provider that supports it")
+			err := errors.New("IPv6 and DualStack require the IPv6DualStack feature gate, VM Operator v1alpha6+, and a network provider that supports it")
 			deprecatedv1beta1conditions.MarkFalse(clusterCtx.VSphereCluster, vmwarev1.LoadBalancerReadyV1Beta1Condition, vmwarev1.LoadBalancerCreationFailedV1Beta1Reason, clusterv1.ConditionSeverityWarning, "%v", err)
 			conditions.Set(clusterCtx.VSphereCluster, metav1.Condition{
 				Type:    vmwarev1.VSphereClusterLoadBalancerReadyCondition,
@@ -214,7 +216,7 @@ func legacyControlPlaneVMServiceName(clusterName string) string {
 	return fmt.Sprintf("%s-control-plane-service", clusterName)
 }
 
-// ClusterRoleVMLabels returns labels applied to a VirtualMachine in the cluster. The Control Plane
+// clusterRoleVMLabels returns labels applied to a VirtualMachine in the cluster. The Control Plane
 // VM Service uses these labels to select VMs, as does the Cloud Provider.
 // Add the legacyNodeSelectorKey and legacyClusterSelectorKey to machines as well.
 func clusterRoleVMLabels(ctx *vmware.ClusterContext, controlPlane bool) map[string]string {
@@ -259,9 +261,7 @@ func (s *CPService) createVMControlPlaneService(ctx context.Context, clusterCtx 
 	if vmService.Annotations == nil {
 		vmService.Annotations = annotations
 	} else {
-		for k, v := range annotations {
-			vmService.Annotations[k] = v
-		}
+		maps.Copy(vmService.Annotations, annotations)
 	}
 	vmService.Annotations = annotations
 	spec := vmoprvhub.VirtualMachineServiceSpec{
@@ -412,7 +412,7 @@ func getAndValidateVIPs(vmService *vmoprvhub.VirtualMachineService, topology uti
 		return ipv6VIP, []string{ipv6VIP, ipv4VIP}, nil
 
 	default:
-		return "", nil, fmt.Errorf("unknown cluster IPFamily")
+		return "", nil, errors.New("unknown cluster IPFamily")
 	}
 }
 

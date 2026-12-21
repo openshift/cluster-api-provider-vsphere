@@ -41,6 +41,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -69,7 +70,7 @@ type WaitForDeploymentsAvailableInput struct {
 // WaitForDeploymentsAvailable waits until the Deployment has status.Available = True, that signals that
 // all the desired replicas are in place.
 // This can be used to check if Cluster API controllers installed in the management cluster are working.
-func WaitForDeploymentsAvailable(ctx context.Context, input WaitForDeploymentsAvailableInput, intervals ...interface{}) {
+func WaitForDeploymentsAvailable(ctx context.Context, input WaitForDeploymentsAvailableInput, intervals ...any) {
 	Byf("Waiting for deployment %s to be available", klog.KObj(input.Deployment))
 	deployment := &appsv1.Deployment{}
 	Eventually(func() bool {
@@ -225,17 +226,17 @@ func newWatchPodLogsEventHandler(ctx context.Context, input watchPodLogsInput, s
 	}
 }
 
-func (eh *watchPodLogsEventHandler) OnAdd(obj interface{}, _ bool) {
+func (eh *watchPodLogsEventHandler) OnAdd(obj any, _ bool) {
 	pod := obj.(*corev1.Pod)
 	eh.streamPodLogs(pod)
 }
 
-func (eh *watchPodLogsEventHandler) OnUpdate(_, newObj interface{}) {
+func (eh *watchPodLogsEventHandler) OnUpdate(_, newObj any) {
 	pod := newObj.(*corev1.Pod)
 	eh.streamPodLogs(pod)
 }
 
-func (eh *watchPodLogsEventHandler) OnDelete(_ interface{}) {}
+func (eh *watchPodLogsEventHandler) OnDelete(_ any) {}
 
 func (eh *watchPodLogsEventHandler) streamPodLogs(pod *corev1.Pod) {
 	if pod.GetNamespace() != eh.input.Namespace {
@@ -511,7 +512,83 @@ func verifyMetrics(data []byte, pod *corev1.Pod) error {
 		return pkgerrors.WithMessagef(kerrors.NewAggregate(errs), "panics occurred in Pod %s", klog.KObj(pod))
 	}
 
+	informerCountByGVR := map[schema.GroupVersionResource][]string{}
+	for metric, metricFamily := range mf {
+		if metric == "informer_store_resource_version" {
+			for _, informerStoreResourceVersionMetric := range metricFamily.Metric {
+				group := "unknown"
+				version := "unknown"
+				resource := "unknown"
+				name := "unknown"
+				for _, label := range informerStoreResourceVersionMetric.Label {
+					switch *label.Name {
+					case "group":
+						group = *label.Value
+					case "version":
+						version = *label.Value
+					case "resource":
+						resource = *label.Value
+					case "name":
+						name = *label.Value
+					}
+				}
+				gvr := schema.GroupVersionResource{Group: group, Version: version, Resource: resource}
+
+				// Note: Accepting for now that we get a duplicate informer for KubeadmConfigs in the
+				// core CAPI controller when a ClusterClass with MachinePools is used.
+				if group == "bootstrap.cluster.x-k8s.io" && version == "v1beta2" && resource == "kubeadmconfigs" && name == "cluster-api-controller-manager" {
+					continue
+				}
+
+				informerCountByGVR[gvr] = append(informerCountByGVR[gvr], name)
+			}
+		}
+	}
+	for informerGVR, names := range informerCountByGVR {
+		if len(names) > 1 {
+			return fmt.Errorf("there are %d informers for GVR %s (names: %s)", len(names), informerGVR, names)
+		}
+	}
+
 	return nil
+}
+
+// WatchPodRestartsInput is the input for WatchPodRestarts.
+type WatchPodRestartsInput struct {
+	GetLister  GetLister
+	Deployment *appsv1.Deployment
+}
+
+// WatchPodRestarts fails the test if a Pod of the Deployment restarts.
+func WatchPodRestarts(ctx context.Context, input WatchPodRestartsInput) {
+	Expect(ctx).NotTo(BeNil(), "ctx is required for WatchPodRestarts")
+	Expect(input.GetLister).NotTo(BeNil(), "input.GetLister is required for WatchPodRestarts")
+	Expect(input.Deployment).NotTo(BeNil(), "input.Deployment is required for WatchPodRestarts")
+
+	selector, err := metav1.LabelSelectorAsMap(input.Deployment.Spec.Selector)
+	Expect(err).NotTo(HaveOccurred(), "Failed to create Pods selector for deployment %s", klog.KObj(input.Deployment))
+
+	ticker := time.NewTicker(time.Second * 10)
+	go func() {
+		defer GinkgoRecover()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pods := &corev1.PodList{}
+				if err := input.GetLister.List(ctx, pods, client.InNamespace(input.Deployment.Namespace), client.MatchingLabels(selector)); err != nil {
+					log.Logf("Error listing Pods for deployment %s: %v", klog.KObj(input.Deployment), err)
+					continue
+				}
+				for _, pod := range pods.Items {
+					for _, c := range pod.Status.ContainerStatuses {
+						Expect(c.RestartCount).To(BeZero(), "container %s in Pod %s restarted %d times (check logs for more details)", c.Name, klog.KObj(&pod), c.RestartCount)
+					}
+				}
+			}
+		}
+	}()
 }
 
 // WaitForDNSUpgradeInput is the input for WaitForDNSUpgrade.
@@ -522,7 +599,7 @@ type WaitForDNSUpgradeInput struct {
 
 // WaitForDNSUpgrade waits until CoreDNS version matches with the CoreDNS upgrade version and all its replicas
 // are ready for use with the upgraded version. This is called during KCP upgrade.
-func WaitForDNSUpgrade(ctx context.Context, input WaitForDNSUpgradeInput, intervals ...interface{}) {
+func WaitForDNSUpgrade(ctx context.Context, input WaitForDNSUpgradeInput, intervals ...any) {
 	By("Ensuring CoreDNS has the correct image")
 
 	Eventually(func() (bool, error) {
@@ -555,7 +632,7 @@ type DeployPodAndWaitInput struct {
 
 	ModifyDeployment func(deployment *appsv1.Deployment)
 
-	WaitForDeploymentAvailableInterval []interface{}
+	WaitForDeploymentAvailableInterval []any
 }
 
 // DeployUnevictablePod will deploy a Deployment on a ControlPlane or MachineDeployment.
@@ -632,7 +709,7 @@ type DeployEvictablePodInput struct {
 
 	ModifyDeployment func(deployment *appsv1.Deployment)
 
-	WaitForDeploymentAvailableInterval []interface{}
+	WaitForDeploymentAvailableInterval []any
 }
 
 // DeployEvictablePod will deploy a Deployment on a ControlPlane or MachineDeployment.

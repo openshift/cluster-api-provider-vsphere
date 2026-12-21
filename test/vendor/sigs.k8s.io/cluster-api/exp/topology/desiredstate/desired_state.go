@@ -41,15 +41,15 @@ import (
 	"sigs.k8s.io/cluster-api/controllers/external"
 	"sigs.k8s.io/cluster-api/core/reconcilers/topology/cluster/patches"
 	coreadmission "sigs.k8s.io/cluster-api/core/webhooks/admission"
-	runtimeclient "sigs.k8s.io/cluster-api/exp/runtime/client"
 	"sigs.k8s.io/cluster-api/exp/topology/scope"
-	"sigs.k8s.io/cluster-api/feature"
 	"sigs.k8s.io/cluster-api/internal/contract"
-	"sigs.k8s.io/cluster-api/internal/hooks"
 	"sigs.k8s.io/cluster-api/internal/topology/clustershim"
 	topologynames "sigs.k8s.io/cluster-api/internal/topology/names"
 	"sigs.k8s.io/cluster-api/internal/topology/ownerrefs"
 	"sigs.k8s.io/cluster-api/internal/topology/selectors"
+	"sigs.k8s.io/cluster-api/pkg/features"
+	runtimeclient "sigs.k8s.io/cluster-api/pkg/runtimesdk/client"
+	"sigs.k8s.io/cluster-api/pkg/runtimesdk/hooks"
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/cache"
 	conversionutil "sigs.k8s.io/cluster-api/util/conversion"
@@ -66,7 +66,7 @@ func NewGenerator(client client.Client, clusterCache clustercache.ClusterCache, 
 		return nil, pkgerrors.New("Client and ClusterCache must not be nil")
 	}
 
-	if feature.Gates.Enabled(feature.RuntimeSDK) && runtimeClient == nil {
+	if features.Gates.Enabled(features.RuntimeSDK) && runtimeClient == nil {
 		return nil, pkgerrors.New("RuntimeClient must not be nil")
 	}
 
@@ -237,7 +237,11 @@ func (g *generator) Generate(ctx context.Context, s *scope.Scope) (*scope.Cluste
 // corresponding template defined in the blueprint.
 func computeInfrastructureCluster(_ context.Context, s *scope.Scope) (*unstructured.Unstructured, error) {
 	template := s.Blueprint.InfrastructureClusterTemplate
-	templateClonedFromRef := s.Blueprint.ClusterClass.Spec.Infrastructure.TemplateRef.ToObjectReference(s.Blueprint.ClusterClass.Namespace)
+	// Note: Only set cloned from annotations if we clone from a template (i.e. not if we use inline templates).
+	var templateClonedFromRef *corev1.ObjectReference
+	if s.Blueprint.ClusterClass.Spec.Infrastructure.TemplateRef.IsDefined() {
+		templateClonedFromRef = s.Blueprint.ClusterClass.Spec.Infrastructure.TemplateRef.ToObjectReference(s.Blueprint.ClusterClass.Namespace)
+	}
 	cluster := s.Current.Cluster
 	currentRef := cluster.Spec.InfrastructureRef
 
@@ -275,7 +279,11 @@ func computeInfrastructureCluster(_ context.Context, s *scope.Scope) (*unstructu
 // that should be referenced by the ControlPlane object.
 func (g *generator) computeControlPlaneInfrastructureMachineTemplate(ctx context.Context, s *scope.Scope) (*unstructured.Unstructured, error) {
 	template := s.Blueprint.ControlPlane.InfrastructureMachineTemplate
-	templateClonedFromRef := s.Blueprint.ClusterClass.Spec.ControlPlane.MachineInfrastructure.TemplateRef.ToObjectReference(s.Blueprint.ClusterClass.Namespace)
+	// Note: Only set cloned from annotations if we clone from a template (i.e. not if we use inline templates).
+	var templateClonedFromRef *corev1.ObjectReference
+	if s.Blueprint.ClusterClass.Spec.ControlPlane.MachineInfrastructure.TemplateRef.IsDefined() {
+		templateClonedFromRef = s.Blueprint.ClusterClass.Spec.ControlPlane.MachineInfrastructure.TemplateRef.ToObjectReference(s.Blueprint.ClusterClass.Namespace)
+	}
 	cluster := s.Current.Cluster
 
 	// Check if the current control plane object has a machineTemplate.infrastructureRef already defined.
@@ -320,7 +328,11 @@ func (g *generator) computeControlPlaneInfrastructureMachineTemplate(ctx context
 // corresponding template defined in the blueprint.
 func (g *generator) computeControlPlane(ctx context.Context, s *scope.Scope, infrastructureMachineTemplate *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	template := s.Blueprint.ControlPlane.Template
-	templateClonedFromRef := s.Blueprint.ClusterClass.Spec.ControlPlane.TemplateRef.ToObjectReference(s.Blueprint.ClusterClass.Namespace)
+	// Note: Only set cloned from annotations if we clone from a template (i.e. not if we use inline templates).
+	var templateClonedFromRef *corev1.ObjectReference
+	if s.Blueprint.ClusterClass.Spec.ControlPlane.TemplateRef.IsDefined() {
+		templateClonedFromRef = s.Blueprint.ClusterClass.Spec.ControlPlane.TemplateRef.ToObjectReference(s.Blueprint.ClusterClass.Namespace)
+	}
 	cluster := s.Current.Cluster
 	currentRef := cluster.Spec.ControlPlaneRef
 
@@ -584,7 +596,7 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 		s.UpgradeTracker.ControlPlane.IsUpgrading = true
 
 		// Recovery code in case control plane version was changed, but it failed to apply the list of pending hooks.
-		if feature.Gates.Enabled(feature.RuntimeSDK) {
+		if features.Gates.Enabled(features.RuntimeSDK) {
 			if !hooks.IsPending(runtimehooksv1.AfterControlPlaneUpgrade, s.Current.Cluster) {
 				hooksToMarkPending := getHooksToMarkPending(s, *currentVersion)
 				if err := hooks.MarkAsPending(ctx, g.Client, s.Current.Cluster, false, hooksToMarkPending...); err != nil {
@@ -597,7 +609,7 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 
 	// if the control plane is not upgrading, before making further considerations about if to pick up another version,
 	// we should call the AfterControlPlaneUpgrade and the BeforeWorkersUpgrade hooks if not already done.
-	if feature.Gates.Enabled(feature.RuntimeSDK) {
+	if features.Gates.Enabled(features.RuntimeSDK) {
 		// Note: calling the AfterControlPlaneUpgrade is the final step of a control plane upgrade.
 		hookCompleted, err := g.callAfterControlPlaneUpgradeHook(ctx, s, currentVersion)
 		if err != nil {
@@ -647,7 +659,7 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 
 	// If not already done, call the AfterWorkersUpgrade hook before picking up the desired version.
 	// (this is the last step of the previous upgrade).
-	if feature.Gates.Enabled(feature.RuntimeSDK) {
+	if features.Gates.Enabled(features.RuntimeSDK) {
 		// Note: calling the AfterWorkersUpgrade is the last step of workers upgrade.
 		// The call to this hook is implemented in this function in order to ensure that AfterWorkersUpgrade
 		// can block the control plane upgrade to proceed in the upgrade plan.
@@ -670,7 +682,7 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 	}
 
 	// If not already done, call the BeforeClusterUpgrade hook before picking up the desired version.
-	if feature.Gates.Enabled(feature.RuntimeSDK) {
+	if features.Gates.Enabled(features.RuntimeSDK) {
 		// Note: calling the BeforeClusterUpgrade is the first step of an upgrade plan;
 		// this operation is a no-op for intermediate steps of an upgrade plan.
 		hookCompleted, err := g.callBeforeClusterUpgradeHook(ctx, s, currentVersion, topologyVersion)
@@ -698,7 +710,7 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 	}
 	nextVersion := s.UpgradeTracker.ControlPlane.UpgradePlan[0]
 
-	if feature.Gates.Enabled(feature.RuntimeSDK) {
+	if features.Gates.Enabled(features.RuntimeSDK) {
 		// Note: calling the BeforeControlPlaneUpgrade is the first step of a control plan upgrade step from the upgrade plan.
 		hookCompleted, err := g.callBeforeControlPlaneUpgradeHook(ctx, s, currentVersion, nextVersion)
 		if err != nil {
@@ -724,9 +736,7 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 	s.UpgradeTracker.ControlPlane.IsStartingUpgrade = true
 	s.UpgradeTracker.ControlPlane.IsPendingUpgrade = false
 
-	log.Info(fmt.Sprintf("Control plane %s upgraded from version %s to version %s", klog.KObj(s.Current.ControlPlane.Object), *currentVersion, nextVersion),
-		"ControlPlaneUpgrades", toUpgradeStep(s.UpgradeTracker.ControlPlane.UpgradePlan),
-		"WorkersUpgrades", toUpgradeStep(s.UpgradeTracker.MachineDeployments.UpgradePlan, s.UpgradeTracker.MachinePools.UpgradePlan),
+	log.WithValues(upgradePlansLogValues(s.UpgradeTracker)...).Info(fmt.Sprintf("Control plane %s upgraded from version %s to version %s", s.Current.ControlPlane.Object.GetName(), *currentVersion, nextVersion),
 		s.Current.ControlPlane.Object.GetKind(), klog.KObj(s.Current.ControlPlane.Object),
 	)
 	return nextVersion, nil
@@ -772,8 +782,8 @@ func computeCluster(_ context.Context, s *scope.Scope, infrastructureCluster, co
 	if cluster.Annotations == nil {
 		cluster.Annotations = map[string]string{}
 	}
-	if (feature.Gates.Enabled(feature.RuntimeSDK) && hooks.IsPending(runtimehooksv1.AfterClusterUpgrade, s.Current.Cluster)) ||
-		(!feature.Gates.Enabled(feature.RuntimeSDK) && (len(s.UpgradeTracker.ControlPlane.UpgradePlan) > 0 || len(s.UpgradeTracker.MachineDeployments.UpgradePlan) > 0 || len(s.UpgradeTracker.MachinePools.UpgradePlan) > 0)) {
+	if (features.Gates.Enabled(features.RuntimeSDK) && hooks.IsPending(runtimehooksv1.AfterClusterUpgrade, s.Current.Cluster)) ||
+		(!features.Gates.Enabled(features.RuntimeSDK) && (len(s.UpgradeTracker.ControlPlane.UpgradePlan) > 0 || len(s.UpgradeTracker.MachineDeployments.UpgradePlan) > 0 || len(s.UpgradeTracker.MachinePools.UpgradePlan) > 0)) {
 		controlPlaneVersion, err := contract.ControlPlane().Version().Get(controlPlane)
 		if err != nil {
 			return nil, pkgerrors.Wrap(err, "error getting control plane version")
@@ -858,9 +868,14 @@ func (g *generator) computeMachineDeployment(ctx context.Context, s *scope.Scope
 		currentBootstrapTemplateRef = currentMachineDeployment.Object.Spec.Template.Spec.Bootstrap.ConfigRef
 	}
 	var err error
+	// Note: Only set cloned from annotations if we clone from a template (i.e. not if we use inline templates).
+	var templateClonedFromRefBootstrapTemplate *corev1.ObjectReference
+	if machineDeploymentClass.Bootstrap.TemplateRef.IsDefined() {
+		templateClonedFromRefBootstrapTemplate = contract.ObjToRef(machineDeploymentBlueprint.BootstrapTemplate)
+	}
 	desiredMachineDeployment.BootstrapTemplate, err = templateToTemplate(templateToInput{
 		template:              machineDeploymentBlueprint.BootstrapTemplate,
-		templateClonedFromRef: contract.ObjToRef(machineDeploymentBlueprint.BootstrapTemplate),
+		templateClonedFromRef: templateClonedFromRefBootstrapTemplate,
 		cluster:               s.Current.Cluster,
 		nameGenerator:         topologynames.SimpleNameGenerator(topologynames.BootstrapTemplateNamePrefix(s.Current.Cluster.Name, machineDeploymentTopology.Name)),
 		currentObjectName:     currentBootstrapTemplateRef.Name,
@@ -886,9 +901,14 @@ func (g *generator) computeMachineDeployment(ctx context.Context, s *scope.Scope
 	if currentMachineDeployment != nil && currentMachineDeployment.InfrastructureMachineTemplate != nil {
 		currentInfraMachineTemplateRef = &currentMachineDeployment.Object.Spec.Template.Spec.InfrastructureRef
 	}
+	// Note: Only set cloned from annotations if we clone from a template (i.e. not if we use inline templates).
+	var templateClonedFromRefInfrastructureMachineTemplate *corev1.ObjectReference
+	if machineDeploymentClass.Infrastructure.TemplateRef.IsDefined() {
+		templateClonedFromRefInfrastructureMachineTemplate = contract.ObjToRef(machineDeploymentBlueprint.InfrastructureMachineTemplate)
+	}
 	desiredMachineDeployment.InfrastructureMachineTemplate, err = templateToTemplate(templateToInput{
 		template:              machineDeploymentBlueprint.InfrastructureMachineTemplate,
-		templateClonedFromRef: contract.ObjToRef(machineDeploymentBlueprint.InfrastructureMachineTemplate),
+		templateClonedFromRef: templateClonedFromRefInfrastructureMachineTemplate,
 		cluster:               s.Current.Cluster,
 		nameGenerator:         topologynames.SimpleNameGenerator(topologynames.InfrastructureMachineTemplateNamePrefix(s.Current.Cluster.Name, machineDeploymentTopology.Name)),
 		currentObjectName:     ptr.Deref(currentInfraMachineTemplateRef, clusterv1.ContractVersionedObjectReference{}).Name,
@@ -919,27 +939,26 @@ func (g *generator) computeMachineDeployment(ctx context.Context, s *scope.Scope
 		minReadySeconds = machineDeploymentTopology.MinReadySeconds
 	}
 
-	var rollout clusterv1.MachineDeploymentRolloutSpec
-	if !reflect.DeepEqual(machineDeploymentClass.Rollout, clusterv1.MachineDeploymentRolloutSpec{}) {
-		rollout = clusterv1.MachineDeploymentRolloutSpec{
-			Strategy: clusterv1.MachineDeploymentRolloutStrategy{
-				Type: machineDeploymentClass.Rollout.Strategy.Type,
-				RollingUpdate: clusterv1.MachineDeploymentRolloutStrategyRollingUpdate{
-					MaxUnavailable: machineDeploymentClass.Rollout.Strategy.RollingUpdate.MaxUnavailable,
-					MaxSurge:       machineDeploymentClass.Rollout.Strategy.RollingUpdate.MaxSurge,
-				},
+	// Note: after and strategy are handled independently, i.e. strategy from the topology overrides
+	// strategy from the class, while after is only set from the topology.
+	rollout := clusterv1.MachineDeploymentRolloutSpec{
+		After: machineDeploymentTopology.Rollout.After,
+	}
+	if !reflect.DeepEqual(machineDeploymentClass.Rollout.Strategy, clusterv1.MachineDeploymentClassRolloutStrategy{}) {
+		rollout.Strategy = clusterv1.MachineDeploymentRolloutStrategy{
+			Type: machineDeploymentClass.Rollout.Strategy.Type,
+			RollingUpdate: clusterv1.MachineDeploymentRolloutStrategyRollingUpdate{
+				MaxUnavailable: machineDeploymentClass.Rollout.Strategy.RollingUpdate.MaxUnavailable,
+				MaxSurge:       machineDeploymentClass.Rollout.Strategy.RollingUpdate.MaxSurge,
 			},
 		}
 	}
-	if !reflect.DeepEqual(machineDeploymentTopology.Rollout, clusterv1.MachineDeploymentTopologyRolloutSpec{}) {
-		rollout = clusterv1.MachineDeploymentRolloutSpec{
-			After: machineDeploymentTopology.Rollout.After,
-			Strategy: clusterv1.MachineDeploymentRolloutStrategy{
-				Type: machineDeploymentTopology.Rollout.Strategy.Type,
-				RollingUpdate: clusterv1.MachineDeploymentRolloutStrategyRollingUpdate{
-					MaxUnavailable: machineDeploymentTopology.Rollout.Strategy.RollingUpdate.MaxUnavailable,
-					MaxSurge:       machineDeploymentTopology.Rollout.Strategy.RollingUpdate.MaxSurge,
-				},
+	if !reflect.DeepEqual(machineDeploymentTopology.Rollout.Strategy, clusterv1.MachineDeploymentTopologyRolloutStrategy{}) {
+		rollout.Strategy = clusterv1.MachineDeploymentRolloutStrategy{
+			Type: machineDeploymentTopology.Rollout.Strategy.Type,
+			RollingUpdate: clusterv1.MachineDeploymentRolloutStrategyRollingUpdate{
+				MaxUnavailable: machineDeploymentTopology.Rollout.Strategy.RollingUpdate.MaxUnavailable,
+				MaxSurge:       machineDeploymentTopology.Rollout.Strategy.RollingUpdate.MaxSurge,
 			},
 		}
 	}
@@ -1168,9 +1187,7 @@ func (g *generator) computeMachineDeploymentVersion(ctx context.Context, s *scop
 
 	nextVersion := s.UpgradeTracker.MachineDeployments.UpgradePlan[0]
 
-	log.Info(fmt.Sprintf("MachineDeployment %s upgraded from version %s to version %s", klog.KObj(currentMDState.Object), currentVersion, nextVersion),
-		"ControlPlaneUpgrades", toUpgradeStep(s.UpgradeTracker.ControlPlane.UpgradePlan),
-		"WorkersUpgrades", toUpgradeStep(s.UpgradeTracker.MachineDeployments.UpgradePlan, s.UpgradeTracker.MachinePools.UpgradePlan),
+	log.WithValues(upgradePlansLogValues(s.UpgradeTracker)...).Info(fmt.Sprintf("MachineDeployment %s upgraded from version %s to version %s", currentMDState.Object.Name, currentVersion, nextVersion),
 		"MachineDeployment", klog.KObj(currentMDState.Object),
 	)
 	return nextVersion, nil
@@ -1255,9 +1272,14 @@ func (g *generator) computeMachinePool(ctx context.Context, s *scope.Scope, mach
 		currentBootstrapConfigRef = currentMachinePool.Object.Spec.Template.Spec.Bootstrap.ConfigRef
 	}
 	var err error
+	// Note: Only set cloned from annotations if we clone from a template (i.e. not if we use inline templates).
+	var templateClonedFromRefBootstrapTemplate *corev1.ObjectReference
+	if machinePoolClass.Bootstrap.TemplateRef.IsDefined() {
+		templateClonedFromRefBootstrapTemplate = contract.ObjToRef(machinePoolBlueprint.BootstrapTemplate)
+	}
 	desiredMachinePool.BootstrapObject, err = templateToObject(templateToInput{
 		template:              machinePoolBlueprint.BootstrapTemplate,
-		templateClonedFromRef: contract.ObjToRef(machinePoolBlueprint.BootstrapTemplate),
+		templateClonedFromRef: templateClonedFromRefBootstrapTemplate,
 		cluster:               s.Current.Cluster,
 		nameGenerator:         topologynames.SimpleNameGenerator(topologynames.BootstrapConfigNamePrefix(s.Current.Cluster.Name, machinePoolTopology.Name)),
 		currentObjectName:     currentBootstrapConfigRef.Name,
@@ -1283,9 +1305,14 @@ func (g *generator) computeMachinePool(ctx context.Context, s *scope.Scope, mach
 	if currentMachinePool != nil && currentMachinePool.InfrastructureMachinePoolObject != nil {
 		currentInfraMachinePoolRef = &currentMachinePool.Object.Spec.Template.Spec.InfrastructureRef
 	}
+	// Note: Only set cloned from annotations if we clone from a template (i.e. not if we use inline templates).
+	var templateClonedFromRefInfrastructureMachinePoolTemplate *corev1.ObjectReference
+	if machinePoolClass.Infrastructure.TemplateRef.IsDefined() {
+		templateClonedFromRefInfrastructureMachinePoolTemplate = contract.ObjToRef(machinePoolBlueprint.InfrastructureMachinePoolTemplate)
+	}
 	desiredMachinePool.InfrastructureMachinePoolObject, err = templateToObject(templateToInput{
 		template:              machinePoolBlueprint.InfrastructureMachinePoolTemplate,
-		templateClonedFromRef: contract.ObjToRef(machinePoolBlueprint.InfrastructureMachinePoolTemplate),
+		templateClonedFromRef: templateClonedFromRefInfrastructureMachinePoolTemplate,
 		cluster:               s.Current.Cluster,
 		nameGenerator:         topologynames.SimpleNameGenerator(topologynames.InfrastructureMachinePoolNamePrefix(s.Current.Cluster.Name, machinePoolTopology.Name)),
 		currentObjectName:     ptr.Deref(currentInfraMachinePoolRef, clusterv1.ContractVersionedObjectReference{}).Name,
@@ -1498,9 +1525,7 @@ func (g *generator) computeMachinePoolVersion(ctx context.Context, s *scope.Scop
 
 	nextVersion := s.UpgradeTracker.MachinePools.UpgradePlan[0]
 
-	log.Info(fmt.Sprintf("MachinePool %s upgraded from version %s to version %s", klog.KObj(currentMPState.Object), currentVersion, nextVersion),
-		"ControlPlaneUpgrades", toUpgradeStep(s.UpgradeTracker.ControlPlane.UpgradePlan),
-		"WorkersUpgrades", toUpgradeStep(s.UpgradeTracker.MachineDeployments.UpgradePlan, s.UpgradeTracker.MachinePools.UpgradePlan),
+	log.WithValues(upgradePlansLogValues(s.UpgradeTracker)...).Info(fmt.Sprintf("MachinePool %s upgraded from version %s to version %s", currentMPState.Object.Name, currentVersion, nextVersion),
 		"MachinePool", klog.KObj(currentMPState.Object),
 	)
 	return nextVersion, nil
@@ -1560,9 +1585,7 @@ func templateToObject(in templateToInput) (*unstructured.Unstructured, error) {
 	// NOTE: The cluster label is added at creation time so this object could be read by the ClusterTopology
 	// controller immediately after creation, even before other controllers are going to add the label (if missing).
 	labels := map[string]string{}
-	for k, v := range in.labels {
-		labels[k] = v
-	}
+	maps.Copy(labels, in.labels)
 	labels[clusterv1.ClusterNameLabel] = in.cluster.Name
 	labels[clusterv1.ClusterTopologyOwnedLabel] = ""
 
@@ -1620,9 +1643,7 @@ func templateToTemplate(in templateToInput) (*unstructured.Unstructured, error) 
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	for k, v := range in.labels {
-		labels[k] = v
-	}
+	maps.Copy(labels, in.labels)
 	labels[clusterv1.ClusterNameLabel] = in.cluster.Name
 	labels[clusterv1.ClusterTopologyOwnedLabel] = ""
 	template.SetLabels(labels)
@@ -1633,11 +1654,11 @@ func templateToTemplate(in templateToInput) (*unstructured.Unstructured, error) 
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	for k, v := range in.annotations {
-		annotations[k] = v
+	maps.Copy(annotations, in.annotations)
+	if in.templateClonedFromRef != nil {
+		annotations[clusterv1.TemplateClonedFromNameAnnotation] = in.templateClonedFromRef.Name
+		annotations[clusterv1.TemplateClonedFromGroupKindAnnotation] = in.templateClonedFromRef.GroupVersionKind().GroupKind().String()
 	}
-	annotations[clusterv1.TemplateClonedFromNameAnnotation] = in.templateClonedFromRef.Name
-	annotations[clusterv1.TemplateClonedFromGroupKindAnnotation] = in.templateClonedFromRef.GroupVersionKind().GroupKind().String()
 	delete(annotations, corev1.LastAppliedConfigAnnotation)
 	template.SetAnnotations(annotations)
 

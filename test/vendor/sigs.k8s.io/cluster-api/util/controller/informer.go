@@ -32,12 +32,7 @@ import (
 
 // NewInformerFunc provides a new informer func that can be used for cache.Options that configures the
 // informer with an identifier and an informerMetricsProvider for proper logs and metrics.
-func NewInformerFunc(scheme *runtime.Scheme, controllerName string) func(toolscache.ListerWatcher, runtime.Object, time.Duration, toolscache.Indexers) toolscache.SharedIndexInformer {
-	informerName, err := toolscache.NewInformerName(controllerName)
-	if err != nil {
-		panic("cache.NewInformerName was called twice with the same name, that should never happen")
-	}
-
+func NewInformerFunc(scheme *runtime.Scheme, informerName *toolscache.InformerName) func(toolscache.ListerWatcher, runtime.Object, time.Duration, toolscache.Indexers) toolscache.SharedIndexInformer {
 	return func(lw toolscache.ListerWatcher, exampleObject runtime.Object, defaultEventHandlerResyncPeriod time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
 		// controller-runtime is using cache.NewSharedIndexInformer per default. This is duplicating
 		// cache.NewSharedIndexInformer and additionally setting the Identifier and InformerMetricsProvider
@@ -100,7 +95,7 @@ func init() {
 	register()
 }
 
-// Register registers FIFO metrics and sets the metrics provider.
+// register registers FIFO metrics and sets the metrics provider.
 func register() {
 	registerOnce.Do(func() {
 		metrics.Registry.MustRegister(fifoQueuedItems)

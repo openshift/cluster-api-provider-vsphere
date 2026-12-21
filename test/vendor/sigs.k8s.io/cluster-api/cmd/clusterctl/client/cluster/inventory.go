@@ -19,6 +19,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	pkgerrors "github.com/pkg/errors"
@@ -53,6 +54,10 @@ type CheckCAPIContractOptions struct {
 	// AllowCAPINotInstalled instructs CheckCAPIContract to tolerate management clusters without Cluster API installed yet.
 	AllowCAPINotInstalled bool
 
+	// AllowRecoveryFromFailedDelete instructs CheckCAPIContract to tolerate management clusters without the
+	// Cluster CRD as long as the clusterctl inventory still lists providers.
+	AllowRecoveryFromFailedDelete bool
+
 	// AllowCAPIContracts instructs CheckCAPIContract to tolerate management clusters with Cluster API with the given contract.
 	AllowCAPIContracts []string
 
@@ -67,6 +72,17 @@ type AllowCAPINotInstalled struct{}
 // Apply applies this configuration to the given CheckCAPIContractOptions.
 func (t AllowCAPINotInstalled) Apply(in *CheckCAPIContractOptions) {
 	in.AllowCAPINotInstalled = true
+}
+
+// AllowRecoveryFromFailedDelete instructs CheckCAPIContract to tolerate management clusters without the Cluster
+// CRD as long as the clusterctl inventory still lists providers.
+// NOTE: This allows clusterctl delete to finish a delete that removed the core provider's CRDs and then failed,
+// without letting it run against a cluster with no providers left to delete.
+type AllowRecoveryFromFailedDelete struct{}
+
+// Apply applies this configuration to the given CheckCAPIContractOptions.
+func (t AllowRecoveryFromFailedDelete) Apply(in *CheckCAPIContractOptions) {
+	in.AllowRecoveryFromFailedDelete = true
 }
 
 // AllowCAPIAnyContract instructs CheckCAPIContract to tolerate management clusters with Cluster API with any contract.
@@ -411,6 +427,22 @@ func (p *inventoryClient) CheckCAPIContract(ctx context.Context, options ...Chec
 		if opt.AllowCAPINotInstalled && apierrors.IsNotFound(err) {
 			return nil
 		}
+		if opt.AllowRecoveryFromFailedDelete && apierrors.IsNotFound(err) {
+			inventoryInstalled, inventoryErr := checkInventoryCRDs(ctx, p.proxy)
+			if inventoryErr != nil {
+				return pkgerrors.Wrap(inventoryErr, "failed to check Cluster API version")
+			}
+			if inventoryInstalled {
+				// The inventory CRD outlives clusterctl delete, so require at least one provider left in it.
+				providers := &clusterctlv1.ProviderList{}
+				if err := c.List(ctx, providers, client.Limit(1)); err != nil {
+					return pkgerrors.Wrap(err, "failed to list providers in the clusterctl inventory")
+				}
+				if len(providers.Items) > 0 {
+					return nil
+				}
+			}
+		}
 		return pkgerrors.Wrap(err, "failed to check Cluster API version")
 	}
 
@@ -423,10 +455,8 @@ func (p *inventoryClient) CheckCAPIContract(ctx context.Context, options ...Chec
 			if version.Name == p.currentContractVersion {
 				return nil
 			}
-			for _, allowedContract := range opt.AllowCAPIContracts {
-				if version.Name == allowedContract {
-					return nil
-				}
+			if slices.Contains(opt.AllowCAPIContracts, version.Name) {
+				return nil
 			}
 			return pkgerrors.Errorf("this version of clusterctl could be used only with %q management clusters, %q detected", p.currentContractVersion, version.Name)
 		}

@@ -244,7 +244,7 @@ func readPrivateKey() ([]byte, error) {
 		return nil, pkgerrors.Errorf("private key information missing. Please set %s environment variable", VSpherePrivateKeyFilePath)
 	}
 
-	return os.ReadFile(filepath.Clean(privateKeyFilePath))
+	return os.ReadFile(filepath.Clean(privateKeyFilePath)) //nolint:gosec // we don't have to worry about path traversal here
 }
 
 // aggregateConcurrent runs fns concurrently, returning aggregated errors.
@@ -253,12 +253,9 @@ func aggregateConcurrent(funcs ...func() error) error {
 	ch := make(chan error, len(funcs))
 	var wg sync.WaitGroup
 	for _, f := range funcs {
-		f := f
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ch <- f()
-		}()
+		})
 	}
 	wg.Wait()
 	close(ch)

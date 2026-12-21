@@ -32,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/component-base/featuregate"
-	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/conditions"
 	deprecatedv1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
@@ -101,6 +100,18 @@ func (m *MockNSXTVpcNetworkProvider) ProvisionClusterNetwork(ctx context.Context
 		return err
 	}
 	return nil
+}
+
+func getClusterNetworkName(ctx context.Context, np services.NetworkProvider, clusterCtx *vmware.ClusterContext) (string, error) {
+	return np.(interface {
+		GetClusterNetworkName(context.Context, *vmware.ClusterContext) (string, error)
+	}).GetClusterNetworkName(ctx, clusterCtx)
+}
+
+func verifyNetworkStatus(ctx context.Context, np services.NetworkProvider, clusterCtx *vmware.ClusterContext, obj runtime.Object) error {
+	return np.(interface {
+		VerifyNetworkStatus(context.Context, *vmware.ClusterContext, runtime.Object) error
+	}).VerifyNetworkStatus(ctx, clusterCtx, obj)
 }
 
 func createUnReadyNsxtVirtualNetwork(ctx *vmware.ClusterContext, status ncpv1.VirtualNetworkStatus) *ncpv1.VirtualNetwork {
@@ -575,7 +586,7 @@ var _ = Describe("Network provider", func() {
 					// Set createSubnetSet to false
 					vSphereCluster.Spec.Network = vmwarev1.Network{
 						NSXVPC: vmwarev1.NSXVPC{
-							CreateSubnetSet: ptr.To(false),
+							CreateSubnetSet: new(false),
 						},
 					}
 
@@ -672,12 +683,12 @@ var _ = Describe("Network provider", func() {
 						VLANs: []vmwarev1.VLANSpec{
 							{
 								Name: "vl100",
-								ID:   ptr.To(int32(100)),
+								ID:   new(int32(100)),
 								Link: "eth1",
 							},
 							{
 								Name: "vl200",
-								ID:   ptr.To(int32(200)),
+								ID:   new(int32(200)),
 								Link: "eth2",
 							},
 						},
@@ -792,9 +803,7 @@ var _ = Describe("Network provider", func() {
 				Expect(err).ToNot(HaveOccurred())
 			})
 			It("should succeed", func() {
-				vnet, err := np.GetClusterNetworkName(ctx, clusterCtx)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(vnet).To(BeEmpty())
+				Expect(conditions.IsTrue(clusterCtx.VSphereCluster, vmwarev1.VSphereClusterNetworkReadyCondition)).To(BeTrue())
 			})
 		})
 
@@ -825,7 +834,7 @@ var _ = Describe("Network provider", func() {
 			})
 
 			It("should not update vnet with whitelist_source_ranges in spec", func() {
-				vnet, err := np.GetClusterNetworkName(ctx, clusterCtx)
+				vnet, err := getClusterNetworkName(ctx, np, clusterCtx)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(vnet).To(Equal(GetNSXTVirtualNetworkName(clusterCtx.VSphereCluster.Name)))
 
@@ -865,7 +874,7 @@ var _ = Describe("Network provider", func() {
 			})
 
 			It("should create vnet without whitelist_source_ranges in spec", func() {
-				vnet, err := np.GetClusterNetworkName(ctx, clusterCtx)
+				vnet, err := getClusterNetworkName(ctx, np, clusterCtx)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(vnet).To(Equal(GetNSXTVirtualNetworkName(clusterCtx.VSphereCluster.Name)))
 
@@ -891,7 +900,7 @@ var _ = Describe("Network provider", func() {
 			})
 
 			It("should update vnet with whitelist_source_ranges in spec", func() {
-				vnet, err := np.GetClusterNetworkName(ctx, clusterCtx)
+				vnet, err := getClusterNetworkName(ctx, np, clusterCtx)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(vnet).To(Equal(GetNSXTVirtualNetworkName(clusterCtx.VSphereCluster.Name)))
 
@@ -924,7 +933,7 @@ var _ = Describe("Network provider", func() {
 			})
 
 			It("should create new vnet with whitelist_source_ranges in spec", func() {
-				vnet, err := np.GetClusterNetworkName(ctx, clusterCtx)
+				vnet, err := getClusterNetworkName(ctx, np, clusterCtx)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(vnet).To(Equal(GetNSXTVirtualNetworkName(clusterCtx.VSphereCluster.Name)))
 
@@ -954,7 +963,7 @@ var _ = Describe("Network provider", func() {
 			})
 
 			It("should not update vnet with whitelist_source_ranges in spec", func() {
-				vnet, err := np.GetClusterNetworkName(ctx, clusterCtx)
+				vnet, err := getClusterNetworkName(ctx, np, clusterCtx)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(vnet).To(Equal(GetNSXTVirtualNetworkName(clusterCtx.VSphereCluster.Name)))
 
@@ -1001,7 +1010,7 @@ var _ = Describe("Network provider", func() {
 				nsxNp, _ = NsxtNetworkProvider(client, "false").(*nsxtNetworkProvider)
 				np = nsxNp
 
-				err = np.VerifyNetworkStatus(ctx, clusterCtx, vnetObj)
+				err = verifyNetworkStatus(ctx, np, clusterCtx, vnetObj)
 
 				expectedErrorMessage := fmt.Sprintf("virtual network ready status is: '%s' in cluster %s. reason: %s, message: %s",
 					"False", apitypes.NamespacedName{Namespace: dummyNs, Name: dummyCluster}, testNetworkNotRealizedReason, testNetworkNotRealizedMessage)
@@ -1019,7 +1028,7 @@ var _ = Describe("Network provider", func() {
 				nsxNp, _ = NsxtNetworkProvider(client, "false").(*nsxtNetworkProvider)
 				np = nsxNp
 
-				err = np.VerifyNetworkStatus(ctx, clusterCtx, vnetObj)
+				err = verifyNetworkStatus(ctx, np, clusterCtx, vnetObj)
 
 				expectedErrorMessage := fmt.Sprintf("virtual network ready status in cluster %s has not been set", apitypes.NamespacedName{Namespace: dummyNs, Name: dummyCluster})
 				Expect(err).To(MatchError(expectedErrorMessage))
@@ -1060,7 +1069,7 @@ var _ = Describe("Network provider", func() {
 				initialSubnetSet.Status = status
 
 				// Presumably there's code here that might modify the SubnetSet...
-				subnetset, err := np.GetClusterNetworkName(ctx, clusterCtx)
+				subnetset, err := getClusterNetworkName(ctx, np, clusterCtx)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(subnetset).To(Equal(clusterCtx.VSphereCluster.Name))
 
@@ -1169,7 +1178,7 @@ var _ = Describe("Network provider", func() {
 					Status: status,
 				}
 				client = fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(subnetsetObj).Build()
-				err = np.VerifyNetworkStatus(ctx, clusterCtx, subnetsetObj)
+				err = verifyNetworkStatus(ctx, np, clusterCtx, subnetsetObj)
 				expectedErrorMessage := fmt.Sprintf("subnetset ready status is: '%s' in cluster %s. reason: %s, message: %s",
 					"False", apitypes.NamespacedName{Namespace: dummyNs, Name: dummyCluster}, testNetworkNotRealizedReason, testNetworkNotRealizedMessage)
 				Expect(err).To(MatchError(expectedErrorMessage))
@@ -1188,7 +1197,7 @@ var _ = Describe("Network provider", func() {
 					Status: status,
 				}
 				client = fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(subnetsetObj).Build()
-				err = np.VerifyNetworkStatus(ctx, clusterCtx, subnetsetObj)
+				err = verifyNetworkStatus(ctx, np, clusterCtx, subnetsetObj)
 				expectedErrorMessage := fmt.Sprintf("subnetset ready status in cluster %s has not been set", apitypes.NamespacedName{Namespace: dummyNs, Name: dummyCluster})
 				Expect(err).To(MatchError(expectedErrorMessage))
 				Expect(conditions.IsFalse(clusterCtx.VSphereCluster, vmwarev1.VSphereClusterNetworkReadyCondition)).To(BeTrue())
@@ -1200,7 +1209,7 @@ var _ = Describe("Network provider", func() {
 				// Set createSubnetSet to false on the cluster spec
 				vSphereCluster.Spec.Network = vmwarev1.Network{
 					NSXVPC: vmwarev1.NSXVPC{
-						CreateSubnetSet: ptr.To(false),
+						CreateSubnetSet: new(false),
 					},
 				}
 				// No SubnetSet exists in the cluster
@@ -1225,7 +1234,7 @@ var _ = Describe("Network provider", func() {
 			It("VerifyNetworkStatus should skip validation and return nil", func() {
 				// Pass a dummy SubnetSet object
 				dummySubnetSet := &nsxvpcv1.SubnetSet{}
-				err := np.VerifyNetworkStatus(ctx, clusterCtx, dummySubnetSet)
+				err := verifyNetworkStatus(ctx, np, clusterCtx, dummySubnetSet)
 				Expect(err).ToNot(HaveOccurred())
 			})
 		})
@@ -1462,5 +1471,527 @@ var _ = Describe("NSXT VPC Provider DualStack", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(createdSubnetSet.Spec.IPAddressType).To(BeEmpty())
+	})
+})
+
+var _ = Describe("ExternallyManaged network provider", func() {
+	var (
+		ctx            = context.Background()
+		clusterCtx     *vmware.ClusterContext
+		np             services.NetworkProvider
+		client         runtimeclient.Client
+		cluster        *clusterv1.Cluster
+		vSphereCluster *vmwarev1.VSphereCluster
+		vm             *vmoprvhub.VirtualMachine
+		machine        *vmwarev1.VSphereMachine
+		scheme         *runtime.Scheme
+		dummyNs        = "dummy-ns"
+		dummyCluster   = "dummy-cluster"
+		dummyVM        = "dummy-vm"
+	)
+
+	BeforeEach(func() {
+		cluster = &clusterv1.Cluster{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      dummyCluster,
+				Namespace: dummyNs,
+			},
+		}
+		vSphereCluster = &vmwarev1.VSphereCluster{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      dummyCluster,
+				Namespace: dummyNs,
+			},
+		}
+		clusterCtx, _ = util.CreateClusterContext(cluster, vSphereCluster)
+		vm = &vmoprvhub.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: dummyNs,
+				Name:      dummyVM,
+			},
+		}
+		machine = &vmwarev1.VSphereMachine{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: dummyNs,
+				Name:      dummyVM,
+			},
+		}
+		scheme = runtime.NewScheme()
+		Expect(nsxvpcv1.AddToScheme(scheme)).To(Succeed())
+		Expect(netopv1.AddToScheme(scheme)).To(Succeed())
+		client = fake.NewClientBuilder().WithScheme(scheme).Build()
+		np = ExternallyManagedNetworkProvider(client)
+	})
+
+	It("HasLoadBalancer returns false", func() {
+		Expect(np.HasLoadBalancer()).To(BeFalse())
+	})
+
+	It("SupportsVMReadinessProbe returns false", func() {
+		Expect(np.SupportsVMReadinessProbe()).To(BeFalse())
+	})
+
+	It("SupportsSupervisorService returns false", func() {
+		Expect(np.SupportsSupervisorService()).To(BeFalse())
+	})
+
+	It("GetVMServiceAnnotations returns empty map", func() {
+		annotations, err := np.GetVMServiceAnnotations(ctx, clusterCtx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(annotations).To(Equal(map[string]string{}))
+	})
+
+	It("ProvisionClusterNetwork creates nothing and marks network ready", func() {
+		err := np.ProvisionClusterNetwork(ctx, clusterCtx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(conditions.IsTrue(clusterCtx.VSphereCluster, vmwarev1.VSphereClusterNetworkReadyCondition)).To(BeTrue())
+		Expect(deprecatedv1beta1conditions.IsTrue(clusterCtx.VSphereCluster, vmwarev1.ClusterNetworkReadyV1Beta1Condition)).To(BeTrue())
+
+		subnetList := &nsxvpcv1.SubnetList{}
+		Expect(client.List(ctx, subnetList)).To(Succeed())
+		Expect(subnetList.Items).To(BeEmpty())
+	})
+
+	Context("ConfigureVirtualMachine", func() {
+		var oldGates map[string]bool
+
+		BeforeEach(func() {
+			oldGates = map[string]bool{
+				string(feature.IPv6DualStack):    feature.Gates.Enabled(feature.IPv6DualStack),
+				string(feature.VLANSubinterface): feature.Gates.Enabled(feature.VLANSubinterface),
+			}
+		})
+
+		AfterEach(func() {
+			for k, v := range oldGates {
+				val := "false"
+				if v {
+					val = "true"
+				}
+				Expect(feature.Gates.(featuregate.MutableFeatureGate).Set(k + "=" + val)).To(Succeed())
+			}
+		})
+
+		It("errors when primary interface is missing", func() {
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("primary interface must be defined"))
+		})
+
+		It("propagates name/MTU/network and not routes; sets secondary gateways to None", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=false")).To(Succeed())
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+						MTU: 1600,
+						Routes: []vmwarev1.RouteSpec{{
+							To:  "10.0.0.0/8",
+							Via: "10.0.0.1",
+						}},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       NetworkGVKNetOperator.Kind,
+								APIVersion: NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+							MTU: 1700,
+							Routes: []vmwarev1.RouteSpec{{
+								To:  "192.168.0.0/16",
+								Via: "192.168.0.1",
+							}},
+						},
+					}},
+				},
+			}
+
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(vm.Spec.Network.Interfaces).To(HaveLen(2))
+
+			Expect(vm.Spec.Network.Interfaces[0].Name).To(Equal(PrimaryInterfaceName))
+			Expect(*vm.Spec.Network.Interfaces[0].MTU).To(Equal(int64(1600)))
+			Expect(vm.Spec.Network.Interfaces[0].Network.Name).To(Equal("workload-subnet"))
+			Expect(vm.Spec.Network.Interfaces[0].Network.Kind).To(Equal(NetworkGVKNSXTVPCSubnet.Kind))
+			Expect(vm.Spec.Network.Interfaces[0].Network.APIVersion).To(Equal(NetworkGVKNSXTVPCSubnet.GroupVersion().String()))
+			Expect(vm.Spec.Network.Interfaces[0].Routes).To(BeEmpty())
+			Expect(vm.Spec.Network.Interfaces[0].Gateway4).To(BeEmpty())
+			Expect(vm.Spec.Network.Interfaces[0].Gateway6).To(BeEmpty())
+
+			Expect(vm.Spec.Network.Interfaces[1].Name).To(Equal("eth1"))
+			Expect(*vm.Spec.Network.Interfaces[1].MTU).To(Equal(int64(1700)))
+			Expect(vm.Spec.Network.Interfaces[1].Network.Name).To(Equal("management-network"))
+			Expect(vm.Spec.Network.Interfaces[1].Network.Kind).To(Equal(NetworkGVKNetOperator.Kind))
+			Expect(vm.Spec.Network.Interfaces[1].Network.APIVersion).To(Equal(NetworkGVKNetOperator.GroupVersion().String()))
+			Expect(vm.Spec.Network.Interfaces[1].Routes).To(BeEmpty())
+			Expect(vm.Spec.Network.Interfaces[1].Gateway4).To(Equal("None"))
+			Expect(vm.Spec.Network.Interfaces[1].Gateway6).To(Equal("None"))
+		})
+
+		It("preserves fields CAPV does not own when reconciling existing interfaces", func() {
+			networkRef := vmwarev1.InterfaceNetworkReference{
+				Kind:       NetworkGVKNSXTVPCSubnet.Kind,
+				APIVersion: NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+				Name:       "workload-subnet",
+			}
+			machine.Spec.Network.Interfaces = vmwarev1.InterfacesSpec{
+				Primary: vmwarev1.InterfaceSpec{
+					NetworkRef: networkRef,
+				},
+				Secondary: []vmwarev1.SecondaryInterfaceSpec{
+					{Name: "eth1", InterfaceSpec: vmwarev1.InterfaceSpec{NetworkRef: networkRef}},
+					{Name: "eth2", InterfaceSpec: vmwarev1.InterfaceSpec{NetworkRef: networkRef}},
+				},
+			}
+
+			// Existing eth0 and eth1
+			vm.Spec.Network = &vmoprvhub.VirtualMachineNetworkSpec{
+				Interfaces: []vmoprvhub.VirtualMachineNetworkInterfaceSpec{
+					{
+						Name:            PrimaryInterfaceName,
+						MACAddr:         "00:50:56:00:00:01",
+						Addresses:       []string{"192.168.1.10/24", "2001:db8::10/64"},
+						DHCP4:           new(false),
+						DHCP6:           new(false),
+						MTU:             new(int64(1500)),
+						Gateway4:        "192.168.1.1",
+						Gateway6:        "2001:db8::1",
+						GuestDeviceName: "ens192",
+						Nameservers:     []string{"192.168.1.53"},
+						SearchDomains:   []string{"example.test"},
+						Routes: []vmoprvhub.VirtualMachineNetworkRouteSpec{
+							{To: "10.0.0.0/8", Via: "192.168.1.1", Metric: 100},
+						},
+						Type:        vmoprvhub.VirtualMachineNetworkInterfaceTypeVMXNet3,
+						VNUMANodeID: new(int32(0)),
+						VMXNet3: &vmoprvhub.VirtualMachineNetworkInterfaceVMXNet3Spec{
+							UPTv2Enabled: new(true),
+						},
+						AdvancedProperties: []vmoprvhub.KeyValuePair{{Key: "customProperty", Value: "value"}},
+					},
+					{
+						Name:            "eth1",
+						MACAddr:         "00:50:56:00:00:02",
+						Addresses:       []string{"192.168.1.11/24", "2001:db8::11/64"},
+						DHCP4:           new(true),
+						DHCP6:           new(true),
+						MTU:             new(int64(9000)),
+						Gateway4:        "192.168.1.2",
+						Gateway6:        "2001:db8::2",
+						GuestDeviceName: "ens192",
+						Nameservers:     []string{"192.168.1.54"},
+						SearchDomains:   []string{"example1.test"},
+						Routes: []vmoprvhub.VirtualMachineNetworkRouteSpec{
+							{To: "10.0.0.0/8", Via: "192.168.1.2", Metric: 100},
+						},
+						Type:        vmoprvhub.VirtualMachineNetworkInterfaceTypeVMXNet3,
+						VNUMANodeID: new(int32(0)),
+						VMXNet3: &vmoprvhub.VirtualMachineNetworkInterfaceVMXNet3Spec{
+							UPTv2Enabled: new(true),
+						},
+						AdvancedProperties: []vmoprvhub.KeyValuePair{{Key: "customProperty", Value: "value"}},
+					},
+					{
+						Name:    "eth-need-remove",
+						MACAddr: "00:50:56:00:00:02",
+					},
+				},
+			}
+			expected := vm.Spec.Network.DeepCopy()
+			ref := &vmoprvhub.PartialObjectRef{
+				TypeMeta: metav1.TypeMeta{Kind: networkRef.Kind, APIVersion: networkRef.APIVersion},
+				Name:     networkRef.Name,
+			}
+			expected.Interfaces[0].Network = ref
+			expected.Interfaces[0].MTU = nil
+			expected.Interfaces[0].Gateway4 = ""
+			expected.Interfaces[0].Gateway6 = ""
+			expected.Interfaces[1].Network = ref
+			expected.Interfaces[1].MTU = nil
+			expected.Interfaces[1].Gateway4 = "None"
+			expected.Interfaces[1].Gateway6 = "None"
+			// expect eth-need-remove nic is removed, and eth2 nic is appended
+			expected.Interfaces[2] = vmoprvhub.VirtualMachineNetworkInterfaceSpec{
+				Name: "eth2", Network: ref, Gateway4: "None", Gateway6: "None",
+			}
+
+			Expect(np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)).To(Succeed())
+			Expect(vm.Spec.Network).To(Equal(expected))
+		})
+
+		DescribeTable("derives IPAMModes from Subnet/SubnetSet ipAddressType when IPv6DualStack is enabled",
+			func(kind string, apiVersion string, createObj func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object, ipType nsxvpcv1.IPAddressType, expected []corev1.IPFamily) {
+				Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=true")).To(Succeed())
+				name := "test-net"
+				obj := createObj(name, ipType)
+				client = fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(obj).Build()
+				np = ExternallyManagedNetworkProvider(client)
+
+				machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+					Interfaces: vmwarev1.InterfacesSpec{
+						Primary: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       kind,
+								APIVersion: apiVersion,
+								Name:       name,
+							},
+						},
+					},
+				}
+
+				err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(vm.Spec.Network.Interfaces[0].IPAMModes).To(Equal(expected))
+			},
+			Entry("Subnet IPv4", NetworkGVKNSXTVPCSubnet.Kind, NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressTypeIPv4, []corev1.IPFamily{corev1.IPv4Protocol}),
+			Entry("Subnet IPv6", NetworkGVKNSXTVPCSubnet.Kind, NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressTypeIPv6, []corev1.IPFamily{corev1.IPv6Protocol}),
+			Entry("Subnet dual-stack", NetworkGVKNSXTVPCSubnet.Kind, NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressTypeIPv4IPv6, []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol}),
+			Entry("Subnet defaulted/empty", NetworkGVKNSXTVPCSubnet.Kind, NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressType(""), []corev1.IPFamily{corev1.IPv4Protocol}),
+			Entry("SubnetSet IPv4", NetworkGVKNSXTVPCSubnetSet.Kind, NetworkGVKNSXTVPCSubnetSet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.SubnetSet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressTypeIPv4, []corev1.IPFamily{corev1.IPv4Protocol}),
+			Entry("SubnetSet IPv6", NetworkGVKNSXTVPCSubnetSet.Kind, NetworkGVKNSXTVPCSubnetSet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.SubnetSet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressTypeIPv6, []corev1.IPFamily{corev1.IPv6Protocol}),
+			Entry("SubnetSet dual-stack", NetworkGVKNSXTVPCSubnetSet.Kind, NetworkGVKNSXTVPCSubnetSet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.SubnetSet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressTypeIPv4IPv6, []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol}),
+			Entry("SubnetSet defaulted/empty", NetworkGVKNSXTVPCSubnetSet.Kind, NetworkGVKNSXTVPCSubnetSet.GroupVersion().String(),
+				func(name string, ipType nsxvpcv1.IPAddressType) runtime.Object {
+					return &nsxvpcv1.SubnetSet{ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: name}, Spec: nsxvpcv1.SubnetSetSpec{IPAddressType: ipType}}
+				}, nsxvpcv1.IPAddressType(""), []corev1.IPFamily{corev1.IPv4Protocol}),
+		)
+
+		It("leaves IPAMModes unset when IPv6DualStack is disabled", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=false")).To(Succeed())
+			subnet := &nsxvpcv1.Subnet{
+				ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: "workload-subnet"},
+				Spec:       nsxvpcv1.SubnetSpec{IPAddressType: nsxvpcv1.IPAddressTypeIPv4IPv6},
+			}
+			client = fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(subnet).Build()
+			np = ExternallyManagedNetworkProvider(client)
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+				},
+			}
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(vm.Spec.Network.Interfaces[0].IPAMModes).To(BeNil())
+		})
+
+		It("leaves IPAMModes unset for Network and VirtualNetwork refs", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=true")).To(Succeed())
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNetOperator.Kind,
+							APIVersion: NetworkGVKNetOperator.GroupVersion().String(),
+							Name:       "vds-network",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       NetworkGVKNSXT.Kind,
+								APIVersion: NetworkGVKNSXT.GroupVersion().String(),
+								Name:       "nsx-vnet",
+							},
+						},
+					}},
+				},
+			}
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(vm.Spec.Network.Interfaces[0].IPAMModes).To(BeNil())
+			Expect(vm.Spec.Network.Interfaces[1].IPAMModes).To(BeNil())
+		})
+
+		It("errors when referenced Subnet is missing", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=true")).To(Succeed())
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "missing-subnet",
+						},
+					},
+				},
+			}
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("failed to get Subnet"))
+		})
+
+		It("errors when referenced SubnetSet is missing", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=true")).To(Succeed())
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNSXTVPCSubnetSet.Kind,
+							APIVersion: NetworkGVKNSXTVPCSubnetSet.GroupVersion().String(),
+							Name:       "missing-subnetset",
+						},
+					},
+				},
+			}
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("failed to get SubnetSet"))
+		})
+
+		It("supports mixed-provider refs (VPC Subnet on eth0 + VDS Network on eth1)", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=true")).To(Succeed())
+			subnet := &nsxvpcv1.Subnet{
+				ObjectMeta: metav1.ObjectMeta{Namespace: dummyNs, Name: "supervisor-workload"},
+				Spec:       nsxvpcv1.SubnetSpec{IPAddressType: nsxvpcv1.IPAddressTypeIPv4IPv6},
+			}
+			client = fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(subnet).Build()
+			np = ExternallyManagedNetworkProvider(client)
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "supervisor-workload",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							MTU: 1700,
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       NetworkGVKNetOperator.Kind,
+								APIVersion: NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+			}
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(vm.Spec.Network.Interfaces).To(HaveLen(2))
+			Expect(vm.Spec.Network.Interfaces[0].Network.Kind).To(Equal(NetworkGVKNSXTVPCSubnet.Kind))
+			Expect(vm.Spec.Network.Interfaces[0].Network.APIVersion).To(Equal(NetworkGVKNSXTVPCSubnet.GroupVersion().String()))
+			Expect(vm.Spec.Network.Interfaces[0].IPAMModes).To(Equal([]corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol}))
+			Expect(vm.Spec.Network.Interfaces[0].Gateway4).To(BeEmpty())
+			Expect(vm.Spec.Network.Interfaces[0].Gateway6).To(BeEmpty())
+			Expect(vm.Spec.Network.Interfaces[1].Network.Kind).To(Equal(NetworkGVKNetOperator.Kind))
+			Expect(vm.Spec.Network.Interfaces[1].Network.APIVersion).To(Equal(NetworkGVKNetOperator.GroupVersion().String()))
+			Expect(vm.Spec.Network.Interfaces[1].IPAMModes).To(BeNil())
+			Expect(vm.Spec.Network.Interfaces[1].Gateway4).To(Equal("None"))
+			Expect(vm.Spec.Network.Interfaces[1].Gateway6).To(Equal("None"))
+		})
+
+		It("propagates VLANs when VLANSubinterface is enabled", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("IPv6DualStack=false")).To(Succeed())
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("VLANSubinterface=true")).To(Succeed())
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       NetworkGVKNetOperator.Kind,
+								APIVersion: NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+				VLANs: []vmwarev1.VLANSpec{
+					{
+						Name: "vl100",
+						ID:   new(int32(100)),
+						Link: "eth1",
+					},
+				},
+			}
+
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(vm.Spec.Network.VLANs).To(HaveLen(1))
+			Expect(vm.Spec.Network.VLANs[0].Name).To(Equal("vl100"))
+			Expect(vm.Spec.Network.VLANs[0].ID).To(Equal(int64(100)))
+			Expect(vm.Spec.Network.VLANs[0].Link).To(Equal("eth1"))
+		})
+
+		It("errors when VLANs are set but VLANSubinterface is disabled", func() {
+			Expect(feature.Gates.(featuregate.MutableFeatureGate).Set("VLANSubinterface=false")).To(Succeed())
+			machine.Spec.Network = vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       NetworkGVKNetOperator.Kind,
+								APIVersion: NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+				VLANs: []vmwarev1.VLANSpec{
+					{
+						Name: "vl100",
+						ID:   new(int32(100)),
+						Link: "eth1",
+					},
+				},
+			}
+
+			err := np.ConfigureVirtualMachine(ctx, clusterCtx, machine, vm)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("VLANs cannot be used as feature gate VLANSubinterface is not enabled"))
+		})
 	})
 })

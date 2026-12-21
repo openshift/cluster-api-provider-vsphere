@@ -26,6 +26,50 @@ import (
 	"sigs.k8s.io/cluster-api/api/deprecated/errors"
 )
 
+// VolumeApplicationType describes the type of application the volume is intended for
+// +kubebuilder:validation:Enum=OracleRAC;MicrosoftWSFC
+type VolumeApplicationType string
+
+// Supported values for VolumeApplicationType.
+const (
+	VolumeApplicationTypeOracleRAC     VolumeApplicationType = "OracleRAC"
+	VolumeApplicationTypeMicrosoftWSFC VolumeApplicationType = "MicrosoftWSFC"
+)
+
+// VirtualControllerType describe the type of controller the volume will be attached to
+// +kubebuilder:validation:Enum=IDE;NVME;SCSI;SATA
+type VirtualControllerType string
+
+// Supported values for VirtualControllerType.
+const (
+	VirtualControllerTypeIDE  VirtualControllerType = "IDE"
+	VirtualControllerTypeNVME VirtualControllerType = "NVME"
+	VirtualControllerTypeSCSI VirtualControllerType = "SCSI"
+	VirtualControllerTypeSATA VirtualControllerType = "SATA"
+)
+
+// VolumeDiskMode describes whether the disk is persistent/independent
+// +kubebuilder:validation:Enum=IndependentNonPersistent;IndependentPersistent;NonPersistent;Persistent
+type VolumeDiskMode string
+
+// Supported values for VolumeDiskMode.
+const (
+	VolumeDiskModeIndependentNonPersistent VolumeDiskMode = "IndependentNonPersistent"
+	VolumeDiskModeIndependentPersistent    VolumeDiskMode = "IndependentPersistent"
+	VolumeDiskModeNonPersistent            VolumeDiskMode = "NonPersistent"
+	VolumeDiskModePersistent               VolumeDiskMode = "Persistent"
+)
+
+// VolumeSharingMode describes whether the volume is shared with multiple writers or is not shared
+// +kubebuilder:validation:Enum=MultiWriter;None
+type VolumeSharingMode string
+
+// Supported values for VolumeSharingMode.
+const (
+	VolumeSharingModeMultiWriter VolumeSharingMode = "MultiWriter"
+	VolumeSharingModeNone        VolumeSharingMode = "None"
+)
+
 // VSphereMachineVolume defines a PVC attachment.
 type VSphereMachineVolume struct {
 	// name is the suffix used to name this PVC as: VSphereMachine.Name + "-" + Name
@@ -44,6 +88,118 @@ type VSphereMachineVolume struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	StorageClass string `json:"storageClass,omitempty"`
+
+	// applicationType describes the type of application for which this volume
+	// is intended to be used.
+	//
+	//   - OracleRAC      -- The volume is configured with
+	//                       diskMode=IndependentPersistent and
+	//                       sharingMode=MultiWriter and attached to the first
+	//                       SCSI controller with an available slot and
+	//                       sharingMode=None. If no such controller exists,
+	//                       a new ParaVirtual SCSI controller will be created
+	//                       with sharingMode=None long as there are currently
+	//                       three or fewer SCSI controllers.
+	//   - MicrosoftWSFC  -- The volume is configured with
+	//                       diskMode=IndependentPersistent and attached to a
+	//                       SCSI controller with sharingMode=Physical.
+	//                       If no such controller exists, a new ParaVirtual
+	//                       SCSI controller will be created with
+	//                       sharingMode=Physical as long as there are currently
+	//                       three or fewer SCSI controllers.
+	// +optional
+	ApplicationType VolumeApplicationType `json:"applicationType,omitempty"`
+
+	// controllerType is the type of the controller to which this volume
+	// should be attached.
+	//
+	// Please keep in mind the number of volumes supported by the different
+	// types of controllers:
+	//
+	//   - IDE                -- 4 total (2 per controller)
+	//   - NVME               -- 256 total (64 per controller)
+	//   - SATA               -- 120 total (30 per controller)
+	//   - SCSI (ParaVirtual) -- 256 total (64 per controller)
+	//   - SCSI (BusLogic)    -- 60 total (15 per controller)
+	//   - SCSI (LsiLogic)    -- 60 total (15 per controller)
+	//   - SCSI (LsiLogicSAS) -- 60 total (15 per controller)
+	//
+	// Please note, the number of supported volumes per SCSI controller may seem
+	// off, but remember that a SCSI controller occupies a slot on its own bus.
+	// Thus even though a ParaVirtual SCSI controller supports 65 targets and
+	// the other types of SCSI controllers support 16 targets, one of the
+	// targets is occupied by the controller itself.
+	//
+	// Defaults to SCSI when controllerBusNumber is also omitted; otherwise the
+	// default value is determined by the logic outlined in the description of
+	// the controllerBusNumber field.
+	// +optional
+	ControllerType VirtualControllerType `json:"controllerType,omitempty"`
+
+	// controllerBusNumber is the bus number of the controller to which this
+	// volume should be attached. The bus number identifies a controller of the
+	// type given by controllerType (min and max vary depending on bus type).
+	//
+	// If this and controllerType are both omitted, the volume will be attached
+	// to the first available SCSI controller. If there is no SCSI controller
+	// with an available slot, a new ParaVirtual SCSI controller will be added
+	// as long as there are currently three or fewer SCSI controllers.
+	//
+	// If the specified controller has no available slots, the request will be
+	// denied.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	ControllerBusNumber *int32 `json:"controllerBusNumber,omitempty"`
+
+	// diskMode is the desired mode to use when attaching the volume.
+	//
+	// Please note, volumes attached as IndependentNonPersistent or
+	// IndependentPersistent are not included in a VM's snapshots or backups.
+	//
+	// Also, any data written to volumes attached as IndependentNonPersistent or
+	// NonPersistent will be discarded when the VM is powered off.
+	//
+	// When applicationType=OracleRAC or applicationType=MicrosoftWSFC, this
+	// field defaults to IndependentPersistent.
+	// Otherwise, defaults to Persistent.
+	// +optional
+	DiskMode VolumeDiskMode `json:"diskMode,omitempty"`
+
+	// sharingMode is the volume's desired sharing mode.
+	//
+	// When applicationType=OracleRAC, this field defaults to MultiWriter.
+	// Otherwise, defaults to None.
+	// +optional
+	SharingMode VolumeSharingMode `json:"sharingMode,omitempty"`
+
+	// unitNumber is the desired unit number for attaching the volume to a
+	// storage controller.
+	//
+	// When omitted, the next available unit number of the selected controller
+	// is used.
+	//
+	// This value must be unique for the controller referenced by the
+	// controllerBusNumber and controllerType properties. If the value is
+	// already used by another device, this volume will not be attached.
+	//
+	// Please note the value 7 is invalid if controllerType=SCSI as 7 is the
+	// unit number of the SCSI controller on its own bus.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	UnitNumber *int32 `json:"unitNumber,omitempty"`
+
+	// removable describes whether or not this volume may be removed from
+	// spec.volumes. This is a safety measure that allows users to prevent the
+	// accidental removal of disks from a VM that should not be removed.
+	//
+	// Defaults to true.
+	// +optional
+	Removable *bool `json:"removable,omitempty"`
+
+	// readOnly attaches the volume read-only
+	// Defaults to false
+	// +optional
+	ReadOnly *bool `json:"readOnly,omitempty"`
 }
 
 // VSphereMachineSpec defines the desired state of VSphereMachine.
@@ -121,6 +277,99 @@ type VSphereMachineSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	Policies []PolicyRef `json:"policies,omitempty"`
+
+	// affinity describes the VSphereMachine's scheduling constraints and placement rules (e.g. anti-affinity
+	// with other VSphereMachines).
+	// Set on the VSphereMachineTemplate for the MachineDeployment, propagated
+	// to each VSphereMachine.
+	// +optional
+	Affinity AffinitySpec `json:"affinity,omitempty,omitzero"`
+}
+
+// AffinitySpec defines the group of affinity scheduling rules.
+// +kubebuilder:validation:MinProperties=1
+type AffinitySpec struct {
+	// vmAntiAffinity describes anti-affinity scheduling rules related to other
+	// VSphereMachines.
+	// +optional
+	VMAntiAffinity VMAntiAffinitySpec `json:"vmAntiAffinity,omitempty,omitzero"`
+}
+
+// IsDefined returns true if the AffinitySpec is defined.
+func (r *AffinitySpec) IsDefined() bool {
+	return !reflect.DeepEqual(r, &AffinitySpec{})
+}
+
+// VMAntiAffinitySpec defines the anti-affinity requirements for scheduling
+// rules related to other VSphereMachines.
+// +kubebuilder:validation:MinProperties=1
+type VMAntiAffinitySpec struct {
+	// requiredDuringSchedulingPreferredDuringExecution describes anti-affinity
+	// requirements that must be met or the VSphereMachine will not be scheduled.
+	//
+	// When there are multiple elements, the lists of nodes corresponding to
+	// each term are intersected, i.e. all terms must be satisfied.
+	//
+	// Note: Any update to this field will replace the entire list rather than
+	// merging with the existing elements.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	RequiredDuringSchedulingPreferredDuringExecution *[]VMAffinityTerm `json:"requiredDuringSchedulingPreferredDuringExecution,omitempty"` //nolint:kubeapilinter // Preserve omitted versus explicitly empty lists.
+
+	// preferredDuringSchedulingPreferredDuringExecution describes anti-affinity
+	// requirements that should be met, but the VSphereMachine can still be scheduled if
+	// the requirement cannot be satisfied. The scheduler will prefer to
+	// schedule VSphereMachines that satisfy the anti-affinity expressions specified by
+	// this field, but it may choose to violate one or more of the expressions.
+	// Additionally, it also describes the anti-affinity requirements that
+	// should be met during run-time, but the VSphereMachine can still be run if the
+	// requirements cannot be satisfied.
+	//
+	// When there are multiple elements, the lists of nodes corresponding to
+	// each term are intersected, i.e. all terms must be satisfied.
+	//
+	// Note: Any update to this field will replace the entire list rather than
+	// merging with the existing elements.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	PreferredDuringSchedulingPreferredDuringExecution *[]VMAffinityTerm `json:"preferredDuringSchedulingPreferredDuringExecution,omitempty"` //nolint:kubeapilinter // Preserve omitted versus explicitly empty lists.
+
+	// requiredDuringSchedulingRequiredDuringExecution describes anti-affinity
+	// requirements that must be met or the VSphereMachine will not be scheduled and
+	// that must continue to be met.
+	//
+	// When there are multiple elements, the lists of nodes corresponding to
+	// each term are intersected, i.e. all terms must be satisfied.
+	//
+	// Note: Any update to this field will replace the entire list rather than
+	// merging with the existing elements.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	RequiredDuringSchedulingRequiredDuringExecution *[]VMAffinityTerm `json:"requiredDuringSchedulingRequiredDuringExecution,omitempty"` //nolint:kubeapilinter // Preserve omitted versus explicitly empty lists.
+}
+
+// IsDefined returns true if the VMAntiAffinitySpec is defined.
+func (r *VMAntiAffinitySpec) IsDefined() bool {
+	return !reflect.DeepEqual(r, &VMAntiAffinitySpec{})
+}
+
+// VMAffinityTerm defines the VSphereMachine affinity/anti-affinity term.
+type VMAffinityTerm struct {
+	// labelSelector is a label query over a set of VSphereMachines.
+	// An empty selector matches all VSphereMachines in the applicable scope.
+	// +required
+	LabelSelector *metav1.LabelSelector `json:"labelSelector,omitempty"`
+
+	// topologyKey describes where this VSphereMachine should not be co-located
+	// with the selected VSphereMachines.
+	// Only `kubernetes.io/hostname` is currently supported.
+	// The rule is executed in the context of hosts.
+	// +required
+	// +kubebuilder:validation:Enum=kubernetes.io/hostname
+	TopologyKey string `json:"topologyKey,omitempty"`
 }
 
 // PolicyRef identifies an optional infrastructure policy to specify for the virtual machine by name and kind.
@@ -245,6 +494,7 @@ func (r *InterfaceSpec) IsDefined() bool {
 
 // InterfaceNetworkReference describes a reference to a network object in the same
 // namespace as the referrer.
+// +kubebuilder:validation:XValidation:rule="self.kind == 'VirtualNetwork' || (has(self.name) && size(self.name) > 0)",message="name is required unless referencing a VirtualNetwork"
 type InterfaceNetworkReference struct {
 	// kind of the network object.
 	// kind must consist of alphanumeric characters or '-', start with an alphabetic character, and end with an alphanumeric character.
@@ -256,10 +506,11 @@ type InterfaceNetworkReference struct {
 
 	// name of the network object.
 	// name must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character.
-	// +required
-	// +kubebuilder:validation:MinLength=1
+	// name may be omitted or empty for a VirtualNetwork reference to select the namespace's default network. Otherwise, name is required.
+	// +optional
 	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
+	//nolint:kubeapilinter // Allow empty string for NSX Tier-1
 	Name string `json:"name,omitempty"`
 
 	// apiVersion of the network object.

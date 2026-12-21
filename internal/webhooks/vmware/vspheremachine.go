@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	vmwarev1 "sigs.k8s.io/cluster-api-provider-vsphere/api/supervisor/v1beta2"
@@ -38,8 +39,10 @@ import (
 
 // VSphereMachine implements a validation and defaulting webhook for VSphereMachine.
 type VSphereMachine struct {
-	// NetworkProvider is the network provider used by Supervisor based clusters
-	NetworkProvider string
+	// Client is used by NetworkProviderFactory.ForObject to resolve the owning Cluster / VSphereCluster.
+	Client client.Client
+	// NetworkProviderFactory resolves the network provider for the owning cluster.
+	NetworkProviderFactory manager.NetworkProviderFactory
 }
 
 var _ admission.Validator[*vmwarev1.VSphereMachine] = &VSphereMachine{}
@@ -52,15 +55,22 @@ func (webhook *VSphereMachine) SetupWebhookWithManager(mgr ctrl.Manager) error {
 }
 
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type.
-func (webhook *VSphereMachine) ValidateCreate(_ context.Context, objTyped *vmwarev1.VSphereMachine) (admission.Warnings, error) {
-	allErrs := validateNetwork(webhook.NetworkProvider, objTyped.Spec.Network, field.NewPath("spec", "network"))
+func (webhook *VSphereMachine) ValidateCreate(ctx context.Context, objTyped *vmwarev1.VSphereMachine) (admission.Warnings, error) {
+	np, err := webhook.NetworkProviderFactory.ForObject(ctx, webhook.Client, objTyped)
+	if err != nil {
+		return nil, err
+	}
+
+	allErrs := validateNetwork(np.Name(), objTyped.Spec.Network, field.NewPath("spec", "network"))
 	allErrs = append(allErrs, validatePolicies(objTyped.Spec.Policies, field.NewPath("spec", "policies"))...)
+	allErrs = append(allErrs, validateVolumes(objTyped.Spec.Volumes, field.NewPath("spec", "volumes"))...)
+	allErrs = append(allErrs, validateAffinity(objTyped.Spec.Affinity, field.NewPath("spec", "affinity"))...)
 
 	return nil, webhooks.AggregateObjErrors(objTyped.GroupVersionKind().GroupKind(), objTyped.Name, allErrs)
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type.
-func (webhook *VSphereMachine) ValidateUpdate(_ context.Context, oldTyped, newTyped *vmwarev1.VSphereMachine) (admission.Warnings, error) {
+func (webhook *VSphereMachine) ValidateUpdate(ctx context.Context, oldTyped, newTyped *vmwarev1.VSphereMachine) (admission.Warnings, error) {
 	var allErrs field.ErrorList
 
 	newSpec, oldSpec := newTyped.Spec, oldTyped.Spec
@@ -90,8 +100,19 @@ func (webhook *VSphereMachine) ValidateUpdate(_ context.Context, oldTyped, newTy
 		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "network", "interfaces"), "cannot be modified"))
 	}
 
-	allErrs = append(allErrs, validateNetwork(webhook.NetworkProvider, newSpec.Network, field.NewPath("spec", "network"))...)
+	if !reflect.DeepEqual(newSpec.Affinity, oldSpec.Affinity) {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "affinity"), "cannot be modified"))
+	}
+
+	np, err := webhook.NetworkProviderFactory.ForObject(ctx, webhook.Client, newTyped)
+	if err != nil {
+		return nil, err
+	}
+
+	allErrs = append(allErrs, validateNetwork(np.Name(), newSpec.Network, field.NewPath("spec", "network"))...)
 	allErrs = append(allErrs, validatePolicies(newSpec.Policies, field.NewPath("spec", "policies"))...)
+	allErrs = append(allErrs, validateVolumes(newSpec.Volumes, field.NewPath("spec", "volumes"))...)
+	allErrs = append(allErrs, validateAffinity(newSpec.Affinity, field.NewPath("spec", "affinity"))...)
 
 	return nil, webhooks.AggregateObjErrors(newTyped.GroupVersionKind().GroupKind(), newTyped.Name, allErrs)
 }
@@ -136,7 +157,7 @@ func validateNetwork(networkProvider string, network vmwarev1.VSphereMachineNetw
 				if network.Interfaces.Primary.IsDefined() {
 					allErrs = append(allErrs, field.Forbidden(
 						fldPath.Child("interfaces", "primary"),
-						"primary interface can not be set when network provider is vsphere-network"))
+						fmt.Sprintf("primary interface can not be set when network provider is %s", manager.VDSNetworkProvider)))
 				}
 				for i, secondaryInterface := range network.Interfaces.Secondary {
 					secondaryNetGVK := secondaryInterface.NetworkRef.GroupVersionKind()
@@ -145,6 +166,29 @@ func validateNetwork(networkProvider string, network vmwarev1.VSphereMachineNetw
 							fldPath.Child("interfaces", "secondary").Index(i).Child("network"),
 							secondaryNetGVK,
 							fmt.Sprintf("only supports %s", pkgnetwork.NetworkGVKNetOperator)))
+					}
+				}
+			case manager.ExternallyManagedNetworkProvider:
+				// ExternallyManaged skips provider-specific reference-kind and
+				// secondary placement validation. Schema-level checks
+				// (name uniqueness, CRD markers) still apply below.
+				// Primary is required: it carries the workload network on eth0.
+				if !network.Interfaces.Primary.IsDefined() {
+					allErrs = append(allErrs, field.Required(
+						fldPath.Child("interfaces", "primary"),
+						"primary interface must be defined"))
+				}
+				// Routes are not propagated onto VirtualMachine interfaces.
+				if len(network.Interfaces.Primary.Routes) > 0 {
+					allErrs = append(allErrs, field.Forbidden(
+						fldPath.Child("interfaces", "primary", "routes"),
+						"routes cannot be set when network provider is ExternallyManaged"))
+				}
+				for i, secondaryInterface := range network.Interfaces.Secondary {
+					if len(secondaryInterface.Routes) > 0 {
+						allErrs = append(allErrs, field.Forbidden(
+							fldPath.Child("interfaces", "secondary").Index(i).Child("routes"),
+							"routes cannot be set when network provider is ExternallyManaged"))
 					}
 				}
 			default:
@@ -182,11 +226,11 @@ func validateVLANs(networkProvider string, network vmwarev1.VSphereMachineNetwor
 			"vlans can only be set when feature gate VLANSubinterface is enabled"))
 		return allErrs
 	}
-	// vlan sub-interfaces feature only supports NSX-VPC Provider
-	if networkProvider != manager.NSXVPCNetworkProvider {
+	// vlan sub-interfaces are supported by NSX-VPC and ExternallyManaged providers
+	if networkProvider != manager.NSXVPCNetworkProvider && networkProvider != manager.ExternallyManagedNetworkProvider {
 		allErrs = append(allErrs, field.Forbidden(
 			fldPath.Child("vlans"),
-			fmt.Sprintf("vlans can only be set when network provider is %s", manager.NSXVPCNetworkProvider)))
+			fmt.Sprintf("vlans can only be set when network provider is %s or %s", manager.NSXVPCNetworkProvider, manager.ExternallyManagedNetworkProvider)))
 		return allErrs
 	}
 	// vlan sub-interfaces only can link to a secondary interface
@@ -266,5 +310,33 @@ func validatePolicies(policies []vmwarev1.PolicyRef, fldPath *field.Path) field.
 	}
 	return field.ErrorList{
 		field.Forbidden(fldPath, "policies can only be set when feature gate InfrastructurePolicies is enabled"),
+	}
+}
+
+// validateVolumes validates that volume controller parameters may only be set when the
+// feature gate VolumeControllerParameters is enabled.
+func validateVolumes(volumes []vmwarev1.VSphereMachineVolume, fldPath *field.Path) field.ErrorList {
+	if feature.Gates.Enabled(feature.VolumeControllerParameters) {
+		return nil
+	}
+	var allErrs field.ErrorList
+	for i, volume := range volumes {
+		if volume.ApplicationType != "" || volume.ControllerType != "" || volume.ControllerBusNumber != nil ||
+			volume.DiskMode != "" || volume.SharingMode != "" || volume.UnitNumber != nil || volume.Removable != nil ||
+			volume.ReadOnly != nil {
+			allErrs = append(allErrs, field.Forbidden(fldPath.Index(i),
+				"applicationType, controllerType, controllerBusNumber, diskMode, sharingMode, unitNumber, removable and readOnly can only be set when feature gate VolumeControllerParameters is enabled"))
+		}
+	}
+	return allErrs
+}
+
+// validateAffinity validates that affinity is only set when the feature gate WorkerStrictAntiAffinity is enabled.
+func validateAffinity(affinity vmwarev1.AffinitySpec, fldPath *field.Path) field.ErrorList {
+	if !affinity.IsDefined() || feature.Gates.Enabled(feature.WorkerStrictAntiAffinity) {
+		return nil
+	}
+	return field.ErrorList{
+		field.Forbidden(fldPath, "affinity can only be set when feature gate WorkerStrictAntiAffinity is enabled"),
 	}
 }

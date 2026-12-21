@@ -18,9 +18,12 @@ package vmware
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	"k8s.io/utils/ptr"
 
@@ -73,7 +76,7 @@ func TestVSphereMachine_ValidateUpdate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 
-			webhook := &VSphereMachine{}
+			webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
 			_, err := webhook.ValidateUpdate(context.Background(), tc.oldVSphereMachine, tc.vsphereMachine)
 			if tc.wantErr {
 				g.Expect(err).To(HaveOccurred())
@@ -180,7 +183,7 @@ func TestVSphereMachine_ValidateCreate_MultiNetwork(t *testing.T) {
 				},
 			},
 			wantErr:    true,
-			wantErrMsg: "primary interface can not be set when network provider is vsphere-network",
+			wantErrMsg: fmt.Sprintf("primary interface can not be set when network provider is %s", manager.VDSNetworkProvider),
 		},
 		{
 			name:            "secondary interface with wrong type for VDS provider",
@@ -322,13 +325,161 @@ func TestVSphereMachine_ValidateCreate_MultiNetwork(t *testing.T) {
 			wantErr:    true,
 			wantErrMsg: "interface name is already in use",
 		},
+		{
+			name:            "ExternallyManaged accepts cross-provider primary and secondary interfaces",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+								APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:            "ExternallyManaged rejects missing primary interface",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+								APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "primary interface must be defined",
+		},
+		{
+			name:            "ExternallyManaged rejects duplicate interface names",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: pkgnetwork.PrimaryInterfaceName,
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+								APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "interface name is already in use",
+		},
+		{
+			name:            "ExternallyManaged interfaces rejected when MultiNetworks is off",
+			featureGate:     false,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "interfaces can only be set when feature gate MultiNetworks is enabled",
+		},
+		{
+			name:            "ExternallyManaged rejects routes on primary interface",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+						Routes: []vmwarev1.RouteSpec{{
+							To:  "10.0.0.0/8",
+							Via: "10.0.0.1",
+						}},
+					},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "routes cannot be set when network provider is ExternallyManaged",
+		},
+		{
+			name:            "ExternallyManaged rejects routes on secondary interface",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+								APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+							Routes: []vmwarev1.RouteSpec{{
+								To:  "192.168.0.0/16",
+								Via: "192.168.0.1",
+							}},
+						},
+					}},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "routes cannot be set when network provider is ExternallyManaged",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.MultiNetworks, tc.featureGate)
-			webhook := &VSphereMachine{NetworkProvider: tc.networkProvider}
+			webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, tc.networkProvider)}
 			obj := &vmwarev1.VSphereMachine{Spec: vmwarev1.VSphereMachineSpec{Network: tc.network}}
 			_, err := webhook.ValidateCreate(context.Background(), obj)
 			if tc.wantErr {
@@ -378,7 +529,7 @@ func TestVSphereMachine_ValidateUpdate_MultiNetwork(t *testing.T) {
 		},
 	})
 
-	webhook := &VSphereMachine{NetworkProvider: manager.NSXVPCNetworkProvider}
+	webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.NSXVPCNetworkProvider)}
 	_, err := webhook.ValidateUpdate(context.Background(), oldVSphereMachine, newVSphereMachine)
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("cannot be modified"))
@@ -406,7 +557,7 @@ func TestVSphereMachine_ValidateCreate_InfrastructurePolicies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.InfrastructurePolicies, tc.featureGate)
-			webhook := &VSphereMachine{}
+			webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
 			obj := &vmwarev1.VSphereMachine{
 				Spec: vmwarev1.VSphereMachineSpec{
 					Policies: []vmwarev1.PolicyRef{
@@ -424,6 +575,87 @@ func TestVSphereMachine_ValidateCreate_InfrastructurePolicies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVSphereMachine_ValidateCreate_VolumeControllerParameters(t *testing.T) {
+	tests := []struct {
+		name        string
+		featureGate bool
+		volume      vmwarev1.VSphereMachineVolume
+		wantErrMsg  string
+	}{
+		{
+			name:        "controller parameters set when feature gate disabled",
+			featureGate: false,
+			volume:      vmwarev1.VSphereMachineVolume{Name: "etcd", ControllerBusNumber: new(int32(0))},
+			wantErrMsg:  "can only be set when feature gate VolumeControllerParameters is enabled",
+		},
+		{
+			name:        "controller parameters set when feature gate enabled",
+			featureGate: true,
+			volume:      vmwarev1.VSphereMachineVolume{Name: "etcd", ControllerBusNumber: new(int32(0))},
+		},
+		{
+			name:        "readOnly set when feature gate disabled",
+			featureGate: false,
+			volume:      vmwarev1.VSphereMachineVolume{Name: "etcd", ReadOnly: new(false)},
+			wantErrMsg:  "readOnly can only be set when feature gate VolumeControllerParameters is enabled",
+		},
+		{
+			name:        "readOnly set when feature gate enabled",
+			featureGate: true,
+			volume:      vmwarev1.VSphereMachineVolume{Name: "etcd", ReadOnly: new(false)},
+		},
+		{
+			name:        "no gated fields set when feature gate disabled",
+			featureGate: false,
+			volume:      vmwarev1.VSphereMachineVolume{Name: "containerd"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.VolumeControllerParameters, tc.featureGate)
+			webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
+			obj := &vmwarev1.VSphereMachine{
+				Spec: vmwarev1.VSphereMachineSpec{
+					Volumes: []vmwarev1.VSphereMachineVolume{tc.volume},
+				},
+			}
+
+			_, err := webhook.ValidateCreate(context.Background(), obj)
+			if tc.wantErrMsg != "" {
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(err.Error()).To(ContainSubstring(tc.wantErrMsg))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+func TestVSphereMachine_ValidateUpdate_VolumeControllerParameters(t *testing.T) {
+	g := NewWithT(t)
+	featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.VolumeControllerParameters, false)
+	webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
+
+	volume := vmwarev1.VSphereMachineVolume{
+		Name:       "etcd",
+		UnitNumber: new(int32(1)),
+	}
+	oldObj := &vmwarev1.VSphereMachine{
+		Spec: vmwarev1.VSphereMachineSpec{},
+	}
+	newObj := &vmwarev1.VSphereMachine{
+		Spec: vmwarev1.VSphereMachineSpec{
+			Volumes: []vmwarev1.VSphereMachineVolume{volume},
+		},
+	}
+
+	_, err := webhook.ValidateUpdate(context.Background(), oldObj, newObj)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("can only be set when feature gate VolumeControllerParameters is enabled"))
 }
 
 func TestVSphereMachine_ValidateCreate_VLANs(t *testing.T) {
@@ -674,7 +906,43 @@ func TestVSphereMachine_ValidateCreate_VLANs(t *testing.T) {
 				},
 			},
 			wantErr:    true,
-			wantErrMsg: "vlans can only be set when network provider is NSX-VPC",
+			wantErrMsg: fmt.Sprintf("vlans can only be set when network provider is %s or %s", manager.NSXVPCNetworkProvider, manager.ExternallyManagedNetworkProvider),
+		},
+		{
+			name:            "valid vlans for ExternallyManaged network provider",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			networkSpec: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{
+						{
+							Name: "eth1",
+							InterfaceSpec: vmwarev1.InterfaceSpec{
+								NetworkRef: vmwarev1.InterfaceNetworkReference{
+									Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+									APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+									Name:       "management-network",
+								},
+							},
+						},
+					},
+				},
+				VLANs: []vmwarev1.VLANSpec{
+					{
+						Name: "vlan101",
+						ID:   ptr.To[int32](101),
+						Link: "eth1",
+					},
+				},
+			},
+			wantErr: false,
 		},
 		{
 			name:            "vlans name duplicate with primary interface name",
@@ -750,7 +1018,7 @@ func TestVSphereMachine_ValidateCreate_VLANs(t *testing.T) {
 			g := NewWithT(t)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.MultiNetworks, true)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.VLANSubinterface, tc.featureGate)
-			webhook := &VSphereMachine{NetworkProvider: tc.networkProvider}
+			webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, tc.networkProvider)}
 			vm := &vmwarev1.VSphereMachine{
 				Spec: vmwarev1.VSphereMachineSpec{Network: tc.networkSpec},
 			}
@@ -811,7 +1079,95 @@ func TestVSphereMachine_ValidateUpdate_VLANs(t *testing.T) {
 		},
 	}
 
-	webhook := &VSphereMachine{NetworkProvider: manager.NSXVPCNetworkProvider}
+	webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.NSXVPCNetworkProvider)}
 	_, err := webhook.ValidateUpdate(context.Background(), oldVSphereMachine, newVSphereMachine)
+	g.Expect(err).NotTo(HaveOccurred())
+}
+
+func TestVSphereMachine_ValidateCreate_Affinity(t *testing.T) {
+	configuredAffinity := vmwarev1.AffinitySpec{
+		VMAntiAffinity: vmwarev1.VMAntiAffinitySpec{
+			PreferredDuringSchedulingPreferredDuringExecution: &[]vmwarev1.VMAffinityTerm{
+				{
+					LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"foo": "bar"}},
+					TopologyKey:   corev1.LabelHostname,
+				},
+			},
+		},
+	}
+	tests := []struct {
+		name        string
+		featureGate bool
+		affinity    vmwarev1.AffinitySpec
+		wantErr     bool
+	}{
+		{
+			name: "affinity omitted when feature gate disabled",
+		},
+		{
+			name:     "affinity set when feature gate disabled",
+			affinity: configuredAffinity,
+			wantErr:  true,
+		},
+		{
+			name:        "affinity set when feature gate enabled",
+			featureGate: true,
+			affinity:    configuredAffinity,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.WorkerStrictAntiAffinity, tc.featureGate)
+			webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
+			obj := &vmwarev1.VSphereMachine{
+				Spec: vmwarev1.VSphereMachineSpec{
+					Affinity: tc.affinity,
+				},
+			}
+
+			_, err := webhook.ValidateCreate(context.Background(), obj)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(err.Error()).To(ContainSubstring("affinity can only be set when feature gate WorkerStrictAntiAffinity is enabled"))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+func TestVSphereMachine_ValidateUpdate_Affinity(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.WorkerStrictAntiAffinity, true)
+	g := NewWithT(t)
+
+	oldMachine := &vmwarev1.VSphereMachine{
+		Spec: vmwarev1.VSphereMachineSpec{
+			Affinity: vmwarev1.AffinitySpec{
+				VMAntiAffinity: vmwarev1.VMAntiAffinitySpec{
+					PreferredDuringSchedulingPreferredDuringExecution: &[]vmwarev1.VMAffinityTerm{
+						{
+							TopologyKey: corev1.LabelHostname,
+							LabelSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{"foo": "bar"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	newMachine := oldMachine.DeepCopy()
+	(*newMachine.Spec.Affinity.VMAntiAffinity.PreferredDuringSchedulingPreferredDuringExecution)[0].LabelSelector.MatchLabels["foo"] = "baz"
+
+	webhook := &VSphereMachine{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
+	_, err := webhook.ValidateUpdate(context.Background(), oldMachine, newMachine)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("cannot be modified"))
+
+	// Unchanged affinity should succeed
+	_, err = webhook.ValidateUpdate(context.Background(), oldMachine, oldMachine.DeepCopy())
 	g.Expect(err).NotTo(HaveOccurred())
 }

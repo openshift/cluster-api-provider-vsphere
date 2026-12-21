@@ -31,7 +31,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	"sigs.k8s.io/cluster-api/feature"
+	"sigs.k8s.io/cluster-api/pkg/features"
 )
 
 // validatePatches returns errors if the Patches in the ClusterClass violate any validation rules.
@@ -121,7 +121,7 @@ func validatePatchDefinitions(patch clusterv1.ClusterClassPatch, clusterClass *c
 		}
 	}
 	if patch.External != nil {
-		if !feature.Gates.Enabled(feature.RuntimeSDK) {
+		if !features.Gates.Enabled(features.RuntimeSDK) {
 			allErrs = append(allErrs,
 				field.Forbidden(
 					path.Child("external"),
@@ -140,7 +140,7 @@ func validatePatchDefinitions(patch clusterv1.ClusterClassPatch, clusterClass *c
 	return allErrs
 }
 
-// validateSelectors validates if enabledIf is a valid template if it is set.
+// validateEnabledIf validates if enabledIf is a valid template if it is set.
 func validateEnabledIf(enabledIf string, path *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
@@ -178,29 +178,29 @@ func validateSelectors(selector clusterv1.PatchSelector, class *clusterv1.Cluste
 	}
 
 	if ptr.Deref(selector.MatchResources.InfrastructureCluster, false) {
-		if !selectorMatchTemplate(selector, class.Spec.Infrastructure.TemplateRef) {
+		if !selectorMatchTemplate(selector, class.Spec.Infrastructure.TemplateRef, class.Spec.Infrastructure.Template) {
 			allErrs = append(allErrs, field.Invalid(
 				path.Child("matchResources", "infrastructureCluster"),
 				selector.MatchResources.InfrastructureCluster,
-				"selector is enabled but does not match the infrastructure ref",
+				"selector is enabled but does not match the infrastructure template",
 			))
 		}
 	}
 
 	if ptr.Deref(selector.MatchResources.ControlPlane, false) {
 		match := false
-		if selectorMatchTemplate(selector, class.Spec.ControlPlane.TemplateRef) {
+		if selectorMatchTemplate(selector, class.Spec.ControlPlane.TemplateRef, class.Spec.ControlPlane.Template) {
 			match = true
 		}
-		if class.Spec.ControlPlane.MachineInfrastructure.TemplateRef.IsDefined() &&
-			selectorMatchTemplate(selector, class.Spec.ControlPlane.MachineInfrastructure.TemplateRef) {
+		if class.Spec.ControlPlane.MachineInfrastructure.IsDefined() &&
+			selectorMatchTemplate(selector, class.Spec.ControlPlane.MachineInfrastructure.TemplateRef, class.Spec.ControlPlane.MachineInfrastructure.Template) {
 			match = true
 		}
 		if !match {
 			allErrs = append(allErrs, field.Invalid(
 				path.Child("matchResources", "controlPlane"),
 				selector.MatchResources.ControlPlane,
-				"selector is enabled but matches neither the controlPlane ref nor the controlPlane machineInfrastructure ref",
+				"selector is enabled but matches neither the controlPlane nor the controlPlane machineInfrastructure template",
 			))
 		}
 	}
@@ -224,8 +224,8 @@ func validateSelectors(selector clusterv1.PatchSelector, class *clusterv1.Cluste
 				}
 
 				if matches {
-					if selectorMatchTemplate(selector, md.Infrastructure.TemplateRef) ||
-						selectorMatchTemplate(selector, md.Bootstrap.TemplateRef) {
+					if selectorMatchTemplate(selector, md.Infrastructure.TemplateRef, md.Infrastructure.Template) ||
+						selectorMatchTemplate(selector, md.Bootstrap.TemplateRef, md.Bootstrap.Template) {
 						match = true
 						break
 					}
@@ -235,7 +235,7 @@ func validateSelectors(selector clusterv1.PatchSelector, class *clusterv1.Cluste
 				allErrs = append(allErrs, field.Invalid(
 					path.Child("matchResources", "machineDeploymentClass", "names").Index(i),
 					name,
-					"selector is enabled but matches neither the bootstrap ref nor the infrastructure ref of a MachineDeployment class",
+					"selector is enabled but matches neither the bootstrap nor the infrastructure template of a MachineDeployment class",
 				))
 			}
 		}
@@ -260,8 +260,8 @@ func validateSelectors(selector clusterv1.PatchSelector, class *clusterv1.Cluste
 				}
 
 				if matches {
-					if selectorMatchTemplate(selector, mp.Infrastructure.TemplateRef) ||
-						selectorMatchTemplate(selector, mp.Bootstrap.TemplateRef) {
+					if selectorMatchTemplate(selector, mp.Infrastructure.TemplateRef, mp.Infrastructure.Template) ||
+						selectorMatchTemplate(selector, mp.Bootstrap.TemplateRef, mp.Bootstrap.Template) {
 						match = true
 						break
 					}
@@ -271,7 +271,7 @@ func validateSelectors(selector clusterv1.PatchSelector, class *clusterv1.Cluste
 				allErrs = append(allErrs, field.Invalid(
 					path.Child("matchResources", "machinePoolClass", "names").Index(i),
 					name,
-					"selector is enabled but matches neither the bootstrap ref nor the infrastructure ref of a MachinePool class",
+					"selector is enabled but matches neither the bootstrap nor the infrastructure template of a MachinePool class",
 				))
 			}
 		}
@@ -311,8 +311,9 @@ func validateSelectorName(name string, path *field.Path, resourceName string, in
 }
 
 // selectorMatchTemplate returns true if APIVersion and Kind for the given selector match the reference.
-func selectorMatchTemplate(selector clusterv1.PatchSelector, reference clusterv1.ClusterClassTemplateReference) bool {
-	return selector.Kind == reference.Kind && selector.APIVersion == reference.APIVersion
+func selectorMatchTemplate(selector clusterv1.PatchSelector, reference clusterv1.ClusterClassTemplateReference, template clusterv1.ClusterClassTemplate) bool {
+	return (selector.Kind == reference.Kind && selector.APIVersion == reference.APIVersion) ||
+		(selector.Kind == template.Kind && selector.APIVersion == template.APIVersion)
 }
 
 var validOps = sets.Set[string]{}.Insert("add", "replace", "remove")
@@ -382,7 +383,7 @@ func validateJSONPatchValues(jsonPatch clusterv1.JSONPatch, variableSet map[stri
 	// Attempt to marshal the JSON to discover if it  is valid. If jsonPatch.Value.Raw is set to nil skip this check
 	// and accept the nil value.
 	if jsonPatch.Value != nil && jsonPatch.Value.Raw != nil {
-		var v interface{}
+		var v any
 		if err := json.Unmarshal(jsonPatch.Value.Raw, &v); err != nil {
 			allErrs = append(allErrs,
 				field.Invalid(
@@ -459,7 +460,7 @@ func getVariableName(variable string) string {
 	})[0]
 }
 
-// This contains a list of all of the valid builtin variables.
+// builtinVariables contains a list of all of the valid builtin variables.
 // TODO(killianmuldoon): Match this list to controllers/topology/internal/extensions/patches/variables as those structs become available across the code base i.e. public or top-level internal.
 var builtinVariables = sets.Set[string]{}.Insert(
 	"builtin",
@@ -529,8 +530,8 @@ var builtinVariables = sets.Set[string]{}.Insert(
 func validateIndexAccess(jsonPatch clusterv1.JSONPatch, path *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
-	pathParts := strings.Split(jsonPatch.Path, "/")
-	for _, part := range pathParts {
+	pathParts := strings.SplitSeq(jsonPatch.Path, "/")
+	for part := range pathParts {
 		// Check if the path segment is a valid number. If an error is thrown continue to the next segment.
 		index, err := strconv.Atoi(part)
 		if err != nil {
@@ -558,7 +559,7 @@ func validateIndexAccess(jsonPatch clusterv1.JSONPatch, path *field.Path) field.
 	return allErrs
 }
 
-func prettyPrint(v interface{}) string {
+func prettyPrint(v any) string {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return pkgerrors.Wrapf(err, "failed to marshal field value").Error()

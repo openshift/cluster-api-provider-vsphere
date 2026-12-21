@@ -24,26 +24,27 @@ import (
 
 	"github.com/blang/semver/v4"
 	pkgerrors "github.com/pkg/errors"
-	v1 "k8s.io/api/admission/v1"
+	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/core/webhooks/conversion"
-	"sigs.k8s.io/cluster-api/feature"
 	topologynames "sigs.k8s.io/cluster-api/internal/topology/names"
 	"sigs.k8s.io/cluster-api/internal/util/taints"
+	"sigs.k8s.io/cluster-api/pkg/features"
 	"sigs.k8s.io/cluster-api/util/labels/format"
+	validationutil "sigs.k8s.io/cluster-api/util/validation"
 )
 
+// SetupWebhookWithManager sets up the webhook with the Manager.
 func (webhook *MachineSet) SetupWebhookWithManager(mgr ctrl.Manager) error {
 	if webhook.decoder == nil {
 		webhook.decoder = admission.NewDecoder(mgr.GetScheme())
@@ -80,7 +81,7 @@ func (webhook *MachineSet) Default(ctx context.Context, m *clusterv1.MachineSet)
 	}
 
 	var oldMS *clusterv1.MachineSet
-	if req.Operation == v1.Update {
+	if req.Operation == admissionv1.Update {
 		oldMS = &clusterv1.MachineSet{}
 		if err := webhook.decoder.DecodeRaw(req.OldObject, oldMS); err != nil {
 			return pkgerrors.Wrapf(err, "failed to decode oldObject to MachineSet")
@@ -96,7 +97,7 @@ func (webhook *MachineSet) Default(ctx context.Context, m *clusterv1.MachineSet)
 	if err != nil {
 		return err
 	}
-	m.Spec.Replicas = ptr.To[int32](replicas)
+	m.Spec.Replicas = new(replicas)
 
 	if m.Spec.Selector.MatchLabels == nil {
 		m.Spec.Selector.MatchLabels = make(map[string]string)
@@ -170,7 +171,7 @@ func (webhook *MachineSet) validate(oldMS, newMS *clusterv1.MachineSet) error {
 		)
 	}
 
-	if feature.Gates.Enabled(feature.MachineSetPreflightChecks) {
+	if features.Gates.Enabled(features.MachineSetPreflightChecks) {
 		if err := validateSkippedMachineSetPreflightChecks(newMS); err != nil {
 			allErrs = append(allErrs, err)
 		}
@@ -225,7 +226,7 @@ func (webhook *MachineSet) validate(oldMS, newMS *clusterv1.MachineSet) error {
 	allErrs = append(allErrs, validateMSMachineNaming(newMS.Spec.MachineNaming, specPath.Child("machineNaming"))...)
 
 	// Validate the metadata of the template.
-	allErrs = append(allErrs, newMS.Spec.Template.Validate(specPath.Child("template", "metadata"))...)
+	allErrs = append(allErrs, validationutil.ValidateObjectMeta(newMS.Spec.Template.ObjectMeta, specPath.Child("template", "metadata"))...)
 
 	if len(allErrs) == 0 {
 		return nil

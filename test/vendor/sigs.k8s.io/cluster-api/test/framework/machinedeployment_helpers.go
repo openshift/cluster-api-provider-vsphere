@@ -35,7 +35,7 @@ import (
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/controllers/external"
-	"sigs.k8s.io/cluster-api/core/reconcilers/topology/machineset"
+	"sigs.k8s.io/cluster-api/core/reconcilers/machinedeployment/mdutil"
 	. "sigs.k8s.io/cluster-api/test/framework/ginkgoextensions"
 	"sigs.k8s.io/cluster-api/test/framework/internal/log"
 	"sigs.k8s.io/cluster-api/util"
@@ -117,7 +117,7 @@ type WaitForMachineDeploymentNodesToExistInput struct {
 }
 
 // WaitForMachineDeploymentNodesToExist waits until all nodes associated with a machine deployment exist.
-func WaitForMachineDeploymentNodesToExist(ctx context.Context, input WaitForMachineDeploymentNodesToExistInput, intervals ...interface{}) {
+func WaitForMachineDeploymentNodesToExist(ctx context.Context, input WaitForMachineDeploymentNodesToExistInput, intervals ...any) {
 	Expect(ctx).NotTo(BeNil(), "ctx is required for WaitForMachineDeploymentNodesToExist")
 	Expect(input.Lister).ToNot(BeNil(), "Invalid argument. input.Lister can't be nil when calling WaitForMachineDeploymentNodesToExist")
 	Expect(input.MachineDeployment).ToNot(BeNil(), "Invalid argument. input.MachineDeployment can't be nil when calling WaitForMachineDeploymentNodesToExist")
@@ -198,7 +198,7 @@ type DiscoveryAndWaitForMachineDeploymentsInput struct {
 }
 
 // DiscoveryAndWaitForMachineDeployments discovers the MachineDeployments existing in a cluster and waits for them to be ready (all the machine provisioned).
-func DiscoveryAndWaitForMachineDeployments(ctx context.Context, input DiscoveryAndWaitForMachineDeploymentsInput, intervals ...interface{}) []*clusterv1.MachineDeployment {
+func DiscoveryAndWaitForMachineDeployments(ctx context.Context, input DiscoveryAndWaitForMachineDeploymentsInput, intervals ...any) []*clusterv1.MachineDeployment {
 	Expect(ctx).NotTo(BeNil(), "ctx is required for DiscoveryAndWaitForMachineDeployments")
 	Expect(input.Lister).ToNot(BeNil(), "Invalid argument. input.Lister can't be nil when calling DiscoveryAndWaitForMachineDeployments")
 	Expect(input.Cluster).ToNot(BeNil(), "Invalid argument. input.Cluster can't be nil when calling DiscoveryAndWaitForMachineDeployments")
@@ -231,7 +231,7 @@ type UpgradeMachineDeploymentsAndWaitInput struct {
 	UpgradeVersion              string
 	UpgradeMachineTemplate      *string
 	MachineDeployments          []*clusterv1.MachineDeployment
-	WaitForMachinesToBeUpgraded []interface{}
+	WaitForMachinesToBeUpgraded []any
 }
 
 // UpgradeMachineDeploymentsAndWait upgrades a machine deployment and waits for its machines to be upgraded.
@@ -275,7 +275,7 @@ type UpgradeMachineDeploymentInfrastructureRefAndWaitInput struct {
 	ClusterProxy                ClusterProxy
 	Cluster                     *clusterv1.Cluster
 	MachineDeployments          []*clusterv1.MachineDeployment
-	WaitForMachinesToBeUpgraded []interface{}
+	WaitForMachinesToBeUpgraded []any
 }
 
 // UpgradeMachineDeploymentInfrastructureRefAndWait upgrades a machine deployment infrastructure ref and waits for its machines to be upgraded.
@@ -289,7 +289,7 @@ func UpgradeMachineDeploymentInfrastructureRefAndWait(ctx context.Context, input
 
 	for _, deployment := range input.MachineDeployments {
 		// Get MachineSets of the MachineDeployment before the upgrade.
-		msListBeforeUpgrade, err := machineset.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
+		msListBeforeUpgrade, err := mdutil.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
 		Expect(err).ToNot(HaveOccurred())
 
 		log.Logf("Patching the new infrastructure ref to Machine Deployment %s", klog.KObj(deployment))
@@ -321,7 +321,7 @@ func UpgradeMachineDeploymentInfrastructureRefAndWait(ctx context.Context, input
 
 		Eventually(func(g Gomega) {
 			// Get MachineSets of the MachineDeployment after the upgrade.
-			msListAfterUpgrade, err := machineset.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
+			msListAfterUpgrade, err := mdutil.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
 			g.Expect(err).ToNot(HaveOccurred())
 
 			// Find the new MachineSet.
@@ -351,7 +351,7 @@ type UpgradeMachineDeploymentInPlaceMutableFieldsAndWaitInput struct {
 	ClusterProxy                ClusterProxy
 	Cluster                     *clusterv1.Cluster
 	MachineDeployments          []*clusterv1.MachineDeployment
-	WaitForMachinesToBeUpgraded []interface{}
+	WaitForMachinesToBeUpgraded []any
 }
 
 // UpgradeMachineDeploymentInPlaceMutableFieldsAndWait upgrades in-place mutable fields in a MachineDeployment
@@ -366,7 +366,7 @@ func UpgradeMachineDeploymentInPlaceMutableFieldsAndWait(ctx context.Context, in
 
 	for _, deployment := range input.MachineDeployments {
 		// Get MachineSet and Machines of the MachineDeployment before the upgrade.
-		msListBeforeUpgrade, err := machineset.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
+		msListBeforeUpgrade, err := mdutil.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(msListBeforeUpgrade).To(HaveLen(1), "expecting exactly 1 MachineSet")
 		machineSetBeforeUpgrade := msListBeforeUpgrade[0]
@@ -388,9 +388,9 @@ func UpgradeMachineDeploymentInPlaceMutableFieldsAndWait(ctx context.Context, in
 			deployment.Spec.Template.Annotations = map[string]string{}
 		}
 		deployment.Spec.Template.Annotations["new-annotation"] = "new-annotation-value"
-		deployment.Spec.Template.Spec.Deletion.NodeDrainTimeoutSeconds = ptr.To(rand.Int31n(20))        //nolint:gosec
-		deployment.Spec.Template.Spec.Deletion.NodeDeletionTimeoutSeconds = ptr.To(rand.Int31n(20))     //nolint:gosec
-		deployment.Spec.Template.Spec.Deletion.NodeVolumeDetachTimeoutSeconds = ptr.To(rand.Int31n(20)) //nolint:gosec
+		deployment.Spec.Template.Spec.Deletion.NodeDrainTimeoutSeconds = new(rand.Int31n(20))        //nolint:gosec
+		deployment.Spec.Template.Spec.Deletion.NodeDeletionTimeoutSeconds = new(rand.Int31n(20))     //nolint:gosec
+		deployment.Spec.Template.Spec.Deletion.NodeVolumeDetachTimeoutSeconds = new(rand.Int31n(20)) //nolint:gosec
 		Eventually(func() error {
 			return patchHelper.Patch(ctx, deployment)
 		}, retryableOperationTimeout, retryableOperationInterval).Should(Succeed(), "Failed to patch in-place mutable fields of MachineDeployment %s", klog.KObj(deployment))
@@ -398,7 +398,7 @@ func UpgradeMachineDeploymentInPlaceMutableFieldsAndWait(ctx context.Context, in
 		log.Logf("Waiting for in-place propagation to complete")
 		Eventually(func(g Gomega) {
 			// Get MachineSet and Machines of the MachineDeployment after the upgrade.
-			msListAfterUpgrade, err := machineset.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
+			msListAfterUpgrade, err := mdutil.GetMachineSetsForDeployment(ctx, mgmtClient, client.ObjectKeyFromObject(deployment))
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(msListAfterUpgrade).To(HaveLen(1), "expecting exactly 1 MachineSet")
 			machineSetAfterUpgrade := msListAfterUpgrade[0]
@@ -468,7 +468,7 @@ type DeleteAndWaitMachineDeploymentInput struct {
 	ClusterProxy              ClusterProxy
 	Cluster                   *clusterv1.Cluster
 	MachineDeployment         *clusterv1.MachineDeployment
-	WaitForMachineDeployments []interface{}
+	WaitForMachineDeployments []any
 	DeletePropagationPolicy   *metav1.DeletionPropagation
 }
 
@@ -509,7 +509,7 @@ type ScaleAndWaitMachineDeploymentInput struct {
 	Cluster                   *clusterv1.Cluster
 	MachineDeployment         *clusterv1.MachineDeployment
 	Replicas                  int32
-	WaitForMachineDeployments []interface{}
+	WaitForMachineDeployments []any
 }
 
 // ScaleAndWaitMachineDeployment scales MachineDeployment and waits until all machines have node ref and equal to Replicas.
@@ -521,7 +521,7 @@ func ScaleAndWaitMachineDeployment(ctx context.Context, input ScaleAndWaitMachin
 	log.Logf("Scaling machine deployment %s from %d to %d replicas", klog.KObj(input.MachineDeployment), *input.MachineDeployment.Spec.Replicas, input.Replicas)
 	patchHelper, err := patch.NewHelper(input.MachineDeployment, input.ClusterProxy.GetClient())
 	Expect(err).ToNot(HaveOccurred())
-	input.MachineDeployment.Spec.Replicas = ptr.To[int32](input.Replicas)
+	input.MachineDeployment.Spec.Replicas = new(input.Replicas)
 	Eventually(func() error {
 		return patchHelper.Patch(ctx, input.MachineDeployment)
 	}, retryableOperationTimeout, retryableOperationInterval).Should(Succeed(), "Failed to scale machine deployment %s", klog.KObj(input.MachineDeployment))
@@ -567,7 +567,7 @@ type ScaleAndWaitMachineDeploymentV1Beta1Input struct {
 	Cluster                   *clusterv1beta1.Cluster
 	MachineDeployment         *clusterv1beta1.MachineDeployment
 	Replicas                  int32
-	WaitForMachineDeployments []interface{}
+	WaitForMachineDeployments []any
 }
 
 // ScaleAndWaitMachineDeploymentV1Beta1 scales MachineDeployment and waits until all machines have node ref and equal to Replicas.
@@ -579,7 +579,7 @@ func ScaleAndWaitMachineDeploymentV1Beta1(ctx context.Context, input ScaleAndWai
 	log.Logf("Scaling machine deployment %s from %d to %d replicas", klog.KObj(input.MachineDeployment), *input.MachineDeployment.Spec.Replicas, input.Replicas)
 	patchHelper, err := patch.NewHelper(input.MachineDeployment, input.ClusterProxy.GetClient())
 	Expect(err).ToNot(HaveOccurred())
-	input.MachineDeployment.Spec.Replicas = ptr.To[int32](input.Replicas)
+	input.MachineDeployment.Spec.Replicas = new(input.Replicas)
 	Eventually(func() error {
 		return patchHelper.Patch(ctx, input.MachineDeployment)
 	}, retryableOperationTimeout, retryableOperationInterval).Should(Succeed(), "Failed to scale machine deployment %s", klog.KObj(input.MachineDeployment))
@@ -624,7 +624,7 @@ type ScaleAndWaitMachineDeploymentTopologyInput struct {
 	ClusterProxy              ClusterProxy
 	Cluster                   *clusterv1.Cluster
 	Replicas                  int32
-	WaitForMachineDeployments []interface{}
+	WaitForMachineDeployments []any
 }
 
 // ScaleAndWaitMachineDeploymentTopology scales MachineDeployment topology and waits until all machines have node ref and equal to Replicas.
@@ -642,7 +642,7 @@ func ScaleAndWaitMachineDeploymentTopology(ctx context.Context, input ScaleAndWa
 	}
 	patchHelper, err := patch.NewHelper(input.Cluster, input.ClusterProxy.GetClient())
 	Expect(err).ToNot(HaveOccurred())
-	mdTopology.Replicas = ptr.To[int32](input.Replicas)
+	mdTopology.Replicas = new(input.Replicas)
 	input.Cluster.Spec.Topology.Workers.MachineDeployments[0] = mdTopology
 	Eventually(func() error {
 		return patchHelper.Patch(ctx, input.Cluster)
@@ -702,7 +702,7 @@ type ScaleAndWaitMachineDeploymentTopologyV1Beta1Input struct {
 	ClusterProxy              ClusterProxy
 	Cluster                   *clusterv1beta1.Cluster
 	Replicas                  int32
-	WaitForMachineDeployments []interface{}
+	WaitForMachineDeployments []any
 }
 
 // ScaleAndWaitMachineDeploymentTopologyV1Beta1 scales MachineDeployment topology and waits until all machines have node ref and equal to Replicas.
@@ -721,7 +721,7 @@ func ScaleAndWaitMachineDeploymentTopologyV1Beta1(ctx context.Context, input Sca
 	}
 	patchHelper, err := patch.NewHelper(input.Cluster, input.ClusterProxy.GetClient())
 	Expect(err).ToNot(HaveOccurred())
-	mdTopology.Replicas = ptr.To[int32](input.Replicas)
+	mdTopology.Replicas = new(input.Replicas)
 	input.Cluster.Spec.Topology.Workers.MachineDeployments[0] = mdTopology
 	Eventually(func() error {
 		return patchHelper.Patch(ctx, input.Cluster)
@@ -780,7 +780,7 @@ type AssertMachineDeploymentReplicasInput struct {
 	GetLister                GetLister
 	MachineDeployment        *clusterv1.MachineDeployment
 	Replicas                 int32
-	WaitForMachineDeployment []interface{}
+	WaitForMachineDeployment []any
 }
 
 func AssertMachineDeploymentReplicas(ctx context.Context, input AssertMachineDeploymentReplicasInput) {
@@ -796,9 +796,9 @@ func AssertMachineDeploymentReplicas(ctx context.Context, input AssertMachineDep
 			Name:      input.MachineDeployment.Name,
 		}
 		g.Expect(input.GetLister.Get(ctx, key, md)).To(Succeed(), fmt.Sprintf("failed to get MachineDeployment %s", klog.KObj(input.MachineDeployment)))
-		g.Expect(md.Spec.Replicas).Should(Not(BeNil()), fmt.Sprintf("MachineDeployment %s replicas should not be nil", klog.KObj(md)))
-		g.Expect(*md.Spec.Replicas).Should(Equal(input.Replicas), fmt.Sprintf("MachineDeployment %s replicas should match expected replicas", klog.KObj(md)))
-		g.Expect(ptr.Deref(md.Status.Replicas, 0)).Should(Equal(input.Replicas), fmt.Sprintf("MachineDeployment %s status.replicas should match expected replicas", klog.KObj(md)))
+		g.Expect(md.Spec.Replicas).ToNot(BeNil(), fmt.Sprintf("MachineDeployment %s replicas should not be nil", klog.KObj(md)))
+		g.Expect(*md.Spec.Replicas).To(Equal(input.Replicas), fmt.Sprintf("MachineDeployment %s replicas should match expected replicas", klog.KObj(md)))
+		g.Expect(ptr.Deref(md.Status.Replicas, 0)).To(Equal(input.Replicas), fmt.Sprintf("MachineDeployment %s status.replicas should match expected replicas", klog.KObj(md)))
 
 		// Check all replicas have a NodeRef (i.e. they have a corresponding Node).
 		selectorMap, err := metav1.LabelSelectorAsMap(&input.MachineDeployment.Spec.Selector)

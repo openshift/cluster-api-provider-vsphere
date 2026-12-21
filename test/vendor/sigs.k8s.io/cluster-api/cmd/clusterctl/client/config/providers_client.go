@@ -44,11 +44,12 @@ const (
 	CloudStackProviderName = "cloudstack"
 	DockerProviderName     = "docker"
 	DOProviderName         = "digitalocean"
+	ExoscaleProviderName   = "exoscale"
 	GCPProviderName        = "gcp"
+	// HarvesterProviderName is the name of the harvester provider.
 	// Note: harvester is currently on rancher-sandbox, but the plan is to move it on the harvester GitHub org (also owned by Rancher).
 	HarvesterProviderName      = "harvester-harvester"
 	HetznerProviderName        = "hetzner"
-	HivelocityProviderName     = "hivelocity-hivelocity"
 	HuaweiProviderName         = "huawei"
 	OutscaleProviderName       = "outscale"
 	IBMCloudProviderName       = "ibmcloud"
@@ -77,6 +78,7 @@ const (
 	ScalewayProviderName       = "scaleway"
 	MetalStackProviderName     = "metal-stack"
 	OxideProviderName          = "oxide"
+	KairosFleetProviderName    = "kairos-io-fleet"
 )
 
 // Bootstrap providers.
@@ -88,6 +90,7 @@ const (
 	RKE2BootstrapProviderName                = "rke2"
 	K0smotronBootstrapProviderName           = "k0sproject-k0smotron"
 	CanonicalKubernetesBootstrapProviderName = "canonical-kubernetes"
+	KairosBootstrapProviderName              = "kairos-io"
 )
 
 // ControlPlane providers.
@@ -102,6 +105,7 @@ const (
 	K0smotronControlPlaneProviderName           = "k0sproject-k0smotron"
 	CanonicalKubernetesControlPlaneProviderName = "canonical-kubernetes"
 	HCPControlPlaneProviderName                 = "hosted-control-plane"
+	KairosControlPlaneProviderName              = "kairos-io"
 )
 
 // IPAM providers.
@@ -207,6 +211,11 @@ func (p *providersClient) defaults() []Provider {
 			providerType: clusterctlv1.InfrastructureProviderType,
 		},
 		&provider{
+			name:         ExoscaleProviderName,
+			url:          "https://github.com/exoscale/cluster-api-provider-exoscale/releases/latest/infrastructure-components.yaml",
+			providerType: clusterctlv1.InfrastructureProviderType,
+		},
+		&provider{
 			name:         GCPProviderName,
 			url:          "https://github.com/kubernetes-sigs/cluster-api-provider-gcp/releases/latest/infrastructure-components.yaml",
 			providerType: clusterctlv1.InfrastructureProviderType,
@@ -277,13 +286,8 @@ func (p *providersClient) defaults() []Provider {
 			providerType: clusterctlv1.InfrastructureProviderType,
 		},
 		&provider{
-			name:         HivelocityProviderName,
-			url:          "https://github.com/hivelocity/cluster-api-provider-hivelocity/releases/latest/infrastructure-components.yaml",
-			providerType: clusterctlv1.InfrastructureProviderType,
-		},
-		&provider{
 			name:         HuaweiProviderName,
-			url:          "https://github.com/HuaweiCloudDeveloper/cluster-api-provider-huawei/releases/latest/infrastructure-components.yaml",
+			url:          "https://github.com/huaweicloud-samples/cloudnative-cluster-api-provider-huawei/releases/latest/infrastructure-components.yaml",
 			providerType: clusterctlv1.InfrastructureProviderType,
 		},
 		&provider{
@@ -366,6 +370,11 @@ func (p *providersClient) defaults() []Provider {
 			url:          "https://github.com/kubeswift-io/cluster-api-provider-kubeswift/releases/latest/infrastructure-components.yaml",
 			providerType: clusterctlv1.InfrastructureProviderType,
 		},
+		&provider{
+			name:         KairosFleetProviderName,
+			url:          "https://github.com/kairos-io/cluster-api-provider-kairos-fleet/releases/latest/infrastructure-components.yaml",
+			providerType: clusterctlv1.InfrastructureProviderType,
+		},
 
 		// Bootstrap providers
 		&provider{
@@ -401,6 +410,11 @@ func (p *providersClient) defaults() []Provider {
 		&provider{
 			name:         CanonicalKubernetesBootstrapProviderName,
 			url:          "https://github.com/canonical/cluster-api-k8s/releases/latest/bootstrap-components.yaml",
+			providerType: clusterctlv1.BootstrapProviderType,
+		},
+		&provider{
+			name:         KairosBootstrapProviderName,
+			url:          "https://github.com/kairos-io/cluster-api-provider-kairos/releases/latest/bootstrap-components.yaml",
 			providerType: clusterctlv1.BootstrapProviderType,
 		},
 
@@ -453,6 +467,11 @@ func (p *providersClient) defaults() []Provider {
 		&provider{
 			name:         HCPControlPlaneProviderName,
 			url:          "https://github.com/teutonet/cluster-api-provider-hosted-control-plane/releases/latest/control-plane-components.yaml",
+			providerType: clusterctlv1.ControlPlaneProviderType,
+		},
+		&provider{
+			name:         KairosControlPlaneProviderName,
+			url:          "https://github.com/kairos-io/cluster-api-provider-kairos/releases/latest/control-plane-components.yaml",
 			providerType: clusterctlv1.ControlPlaneProviderType,
 		},
 
@@ -601,7 +620,7 @@ func validateProvider(r Provider) error {
 		clusterctlv1.IPAMProviderType,
 		clusterctlv1.RuntimeExtensionProviderType,
 		clusterctlv1.AddonProviderType:
-		break
+		// Valid provider type.
 	default:
 		return pkgerrors.Errorf("invalid provider type. Allowed values are [%s, %s, %s, %s, %s, %s, %s]",
 			clusterctlv1.CoreProviderType,

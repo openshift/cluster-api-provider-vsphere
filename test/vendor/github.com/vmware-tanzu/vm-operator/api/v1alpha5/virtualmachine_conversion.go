@@ -28,6 +28,40 @@ func Convert_v1alpha6_VirtualMachineStatus_To_v1alpha5_VirtualMachineStatus(
 	return autoConvert_v1alpha6_VirtualMachineStatus_To_v1alpha5_VirtualMachineStatus(in, out, s)
 }
 
+// Convert_v1alpha6_VirtualMachineNetworkInterfaceStatus_To_v1alpha5_VirtualMachineNetworkInterfaceStatus drops
+// fields that do not exist in v1alpha5 (VNUMANodeID, VMXNet3).
+func Convert_v1alpha6_VirtualMachineNetworkInterfaceStatus_To_v1alpha5_VirtualMachineNetworkInterfaceStatus(
+	in *vmopv1.VirtualMachineNetworkInterfaceStatus, out *VirtualMachineNetworkInterfaceStatus, s apiconversion.Scope) error {
+
+	return autoConvert_v1alpha6_VirtualMachineNetworkInterfaceStatus_To_v1alpha5_VirtualMachineNetworkInterfaceStatus(in, out, s)
+}
+
+// Convert_v1alpha6_VirtualMachineVolumeStatus_To_v1alpha5_VirtualMachineVolumeStatus drops
+// ProvisioningMode, which does not exist in v1alpha5.
+func Convert_v1alpha6_VirtualMachineVolumeStatus_To_v1alpha5_VirtualMachineVolumeStatus(
+	in *vmopv1.VirtualMachineVolumeStatus, out *VirtualMachineVolumeStatus, s apiconversion.Scope) error {
+
+	return autoConvert_v1alpha6_VirtualMachineVolumeStatus_To_v1alpha5_VirtualMachineVolumeStatus(in, out, s)
+}
+
+// Convert_v1alpha6_VMAffinitySpec_To_v1alpha5_VMAffinitySpec drops fields
+// that do not exist in v1alpha5; they are preserved via MarshalData on
+// ConvertFrom.
+func Convert_v1alpha6_VMAffinitySpec_To_v1alpha5_VMAffinitySpec(
+	in *vmopv1.VMAffinitySpec, out *VMAffinitySpec, s apiconversion.Scope) error {
+
+	return autoConvert_v1alpha6_VMAffinitySpec_To_v1alpha5_VMAffinitySpec(in, out, s)
+}
+
+// Convert_v1alpha6_VMAntiAffinitySpec_To_v1alpha5_VMAntiAffinitySpec drops
+// fields that do not exist in v1alpha5; they are preserved via MarshalData on
+// ConvertFrom.
+func Convert_v1alpha6_VMAntiAffinitySpec_To_v1alpha5_VMAntiAffinitySpec(
+	in *vmopv1.VMAntiAffinitySpec, out *VMAntiAffinitySpec, s apiconversion.Scope) error {
+
+	return autoConvert_v1alpha6_VMAntiAffinitySpec_To_v1alpha5_VMAntiAffinitySpec(in, out, s)
+}
+
 // Convert_v1alpha6_VirtualMachineAdvancedSpec_To_v1alpha5_VirtualMachineAdvancedSpec drops
 // fields that do not exist in v1alpha5; they are preserved via MarshalData on ConvertFrom.
 func Convert_v1alpha6_VirtualMachineAdvancedSpec_To_v1alpha5_VirtualMachineAdvancedSpec(
@@ -42,6 +76,26 @@ func Convert_v1alpha6_VirtualMachineNetworkInterfaceSpec_To_v1alpha5_VirtualMach
 	in *vmopv1.VirtualMachineNetworkInterfaceSpec, out *VirtualMachineNetworkInterfaceSpec, s apiconversion.Scope) error {
 
 	return autoConvert_v1alpha6_VirtualMachineNetworkInterfaceSpec_To_v1alpha5_VirtualMachineNetworkInterfaceSpec(in, out, s)
+}
+
+// Convert_v1alpha5_VirtualMachineNetworkInterfaceSpec_To_v1alpha6_VirtualMachineNetworkInterfaceSpec converts
+// the spoke type to the hub. The auto-generated conversion maps spoke false to hub &false via
+// Convert_bool_To_Pointer_bool; we override to map false→nil so that a spoke user who never set
+// DHCP4/6 round-trips back to hub nil rather than &false.
+func Convert_v1alpha5_VirtualMachineNetworkInterfaceSpec_To_v1alpha6_VirtualMachineNetworkInterfaceSpec(
+	in *VirtualMachineNetworkInterfaceSpec, out *vmopv1.VirtualMachineNetworkInterfaceSpec, s apiconversion.Scope) error {
+
+	if err := autoConvert_v1alpha5_VirtualMachineNetworkInterfaceSpec_To_v1alpha6_VirtualMachineNetworkInterfaceSpec(in, out, s); err != nil {
+		return err
+	}
+	// autoConvert maps false → &false; remap to nil so old-version false ≡ hub nil.
+	if out.DHCP4 != nil && !*out.DHCP4 {
+		out.DHCP4 = nil
+	}
+	if out.DHCP6 != nil && !*out.DHCP6 {
+		out.DHCP6 = nil
+	}
+	return nil
 }
 
 func restore_v1alpha6_VirtualMachineAdvanced(dst, src *vmopv1.VirtualMachine) {
@@ -84,6 +138,16 @@ func restore_v1alpha6_VirtualMachineNetworkInterfaces(dst, src *vmopv1.VirtualMa
 		dstIface.VNUMANodeID = srcIface.VNUMANodeID
 		dstIface.VMXNet3 = srcIface.VMXNet3
 		dstIface.AdvancedProperties = srcIface.AdvancedProperties
+		// DHCP4/DHCP6 ptr.To(false) is lost on down-conversion (bool false ≡ nil).
+		// Restore it only when the basic conversion gave nil (spoke had zero value)
+		// and the annotation recorded an explicit &false. If the spoke explicitly set
+		// true (dst = &true), we keep the spoke's intent and do not overwrite.
+		if dstIface.DHCP4 == nil && srcIface.DHCP4 != nil && !*srcIface.DHCP4 {
+			dstIface.DHCP4 = srcIface.DHCP4
+		}
+		if dstIface.DHCP6 == nil && srcIface.DHCP6 != nil && !*srcIface.DHCP6 {
+			dstIface.DHCP6 = srcIface.DHCP6
+		}
 	}
 }
 
@@ -155,6 +219,37 @@ func restore_v1alpha6_VirtualMachineMemoryAdvanced(dst, src *vmopv1.VirtualMachi
 	dst.Spec.MemoryAdvanced = src.Spec.MemoryAdvanced
 }
 
+// restore_v1alpha6_VirtualMachineAffinityRequiredDuringExecution restores the
+// RequiredDuringSchedulingRequiredDuringExecution field on VMAffinity and
+// VMAntiAffinity, which does not exist in v1alpha5.
+func restore_v1alpha6_VirtualMachineAffinityRequiredDuringExecution(dst, src *vmopv1.VirtualMachine) {
+	if src.Spec.Affinity == nil {
+		return
+	}
+
+	if a := src.Spec.Affinity.VMAffinity; a != nil && len(a.RequiredDuringSchedulingRequiredDuringExecution) > 0 {
+		if dst.Spec.Affinity == nil {
+			dst.Spec.Affinity = &vmopv1.AffinitySpec{}
+		}
+		if dst.Spec.Affinity.VMAffinity == nil {
+			dst.Spec.Affinity.VMAffinity = &vmopv1.VMAffinitySpec{}
+		}
+		dst.Spec.Affinity.VMAffinity.RequiredDuringSchedulingRequiredDuringExecution =
+			a.RequiredDuringSchedulingRequiredDuringExecution
+	}
+
+	if a := src.Spec.Affinity.VMAntiAffinity; a != nil && len(a.RequiredDuringSchedulingRequiredDuringExecution) > 0 {
+		if dst.Spec.Affinity == nil {
+			dst.Spec.Affinity = &vmopv1.AffinitySpec{}
+		}
+		if dst.Spec.Affinity.VMAntiAffinity == nil {
+			dst.Spec.Affinity.VMAntiAffinity = &vmopv1.VMAntiAffinitySpec{}
+		}
+		dst.Spec.Affinity.VMAntiAffinity.RequiredDuringSchedulingRequiredDuringExecution =
+			a.RequiredDuringSchedulingRequiredDuringExecution
+	}
+}
+
 // ConvertTo converts this VirtualMachine to the Hub version.
 func (src *VirtualMachine) ConvertTo(dstRaw ctrlconversion.Hub) error {
 	dst := dstRaw.(*vmopv1.VirtualMachine)
@@ -178,6 +273,7 @@ func (src *VirtualMachine) ConvertTo(dstRaw ctrlconversion.Hub) error {
 	restore_v1alpha6_VirtualMachineResources(dst, restored)
 	restore_v1alpha6_VirtualMachineCPUAdvanced(dst, restored)
 	restore_v1alpha6_VirtualMachineMemoryAdvanced(dst, restored)
+	restore_v1alpha6_VirtualMachineAffinityRequiredDuringExecution(dst, restored)
 
 	// END RESTORE
 

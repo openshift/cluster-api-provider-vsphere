@@ -18,6 +18,7 @@ package clustercache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -133,6 +134,10 @@ type ClientOptions struct {
 
 	// Cache are the cache options defining how clients should interact with the underlying cache.
 	Cache ClientCacheOptions
+
+	// AllowedExecProviderCommands is the list of exec plugin commands allowed in workload cluster kubeconfigs.
+	// An empty list rejects all kubeconfigs with an ExecProvider.
+	AllowedExecProviderCommands []string
 }
 
 // ClientCacheOptions are the cache options for the clients that are created per cluster.
@@ -198,7 +203,7 @@ type HealthCheckingState struct {
 
 // ErrClusterNotConnected is returned by the ClusterCache when e.g. a Client cannot be returned
 // because there is no connection to the workload cluster.
-var ErrClusterNotConnected = fmt.Errorf("connection to the workload cluster is down")
+var ErrClusterNotConnected = errors.New("connection to the workload cluster is down")
 
 // Watcher is an interface that can start a Watch.
 type Watcher interface {
@@ -453,7 +458,7 @@ const (
 	defaultRequeueAfter = 10 * time.Second
 )
 
-// Reconcile reconciles Clusters and manages corresponding clusterAccessors.
+// Reconcile reconciles the passed in object.
 func (cc *clusterCache) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	clusterKey := client.ObjectKey{Namespace: req.Namespace, Name: req.Name}
@@ -535,7 +540,7 @@ func (cc *clusterCache) Reconcile(ctx context.Context, req reconcile.Request) (r
 
 				// Store that disconnect was done.
 				didDisconnect = true
-				connected = false //nolint:ineffassign // connected is *currently* not used below, let's update it anyway
+				connected = false //nolint:ineffassign,wastedassign // connected is *currently* not used below, let's update it anyway
 			}
 			switch {
 			case unauthorizedErrorOccurred:
@@ -776,6 +781,7 @@ func buildClusterAccessorConfig(scheme *runtime.Scheme, options Options, control
 			Cache: clusterAccessorClientCacheConfig{
 				DisableFor: options.Client.Cache.DisableFor,
 			},
+			AllowedExecProviderCommands: options.Client.AllowedExecProviderCommands,
 		},
 		HealthProbe: &clusterAccessorHealthProbeConfig{
 			Timeout:          5 * time.Second,

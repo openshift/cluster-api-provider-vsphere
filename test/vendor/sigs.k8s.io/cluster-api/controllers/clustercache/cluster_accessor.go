@@ -129,6 +129,10 @@ type clusterAccessorClientConfig struct {
 	// Cache is the cache config defining how the clients that clusterAccessor creates
 	// should interact with the underlying cache.
 	Cache clusterAccessorClientCacheConfig
+
+	// AllowedExecProviderCommands is the list of exec plugin commands allowed in workload cluster kubeconfigs.
+	// An empty list rejects all kubeconfigs with an ExecProvider.
+	AllowedExecProviderCommands []string
 }
 
 // clusterAccessorClientCacheConfig is the cache config used for the client that the clusterAccessor creates.
@@ -452,9 +456,9 @@ func (ca *clusterAccessor) Watch(ctx context.Context, watcher Watcher) error {
 		return nil
 	}
 
-	log.Info(fmt.Sprintf("Creating watch %s for %T", watcher.Name(), watcher.Object()))
+	log.Info(fmt.Sprintf("Creating %T watch for watcher: %s", watcher.Object(), watcher.Name()))
 	if err := watcher.Watch(ca.lockedState.connection.cache); err != nil {
-		return pkgerrors.WithMessagef(err, "error creating watch %s for %T", watcher.Name(), watcher.Object())
+		return pkgerrors.WithMessagef(err, "error creating %T watch for watcher: %s", watcher.Object(), watcher.Name())
 	}
 
 	ca.lockedState.connection.watches.Insert(watcher.Name())

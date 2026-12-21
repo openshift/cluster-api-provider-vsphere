@@ -33,17 +33,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/core/reconcilers/machinehealthcheck/cel"
 	"sigs.k8s.io/cluster-api/core/webhooks/conversion"
-	"sigs.k8s.io/cluster-api/feature"
 	"sigs.k8s.io/cluster-api/internal/topology/check"
 	topologynames "sigs.k8s.io/cluster-api/internal/topology/names"
 	"sigs.k8s.io/cluster-api/internal/topology/variables"
 	"sigs.k8s.io/cluster-api/internal/util/taints"
+	"sigs.k8s.io/cluster-api/pkg/features"
+	"sigs.k8s.io/cluster-api/util/cache"
 	"sigs.k8s.io/cluster-api/util/index"
-	clog "sigs.k8s.io/cluster-api/util/log"
+	logutil "sigs.k8s.io/cluster-api/util/log"
+	validationutil "sigs.k8s.io/cluster-api/util/validation"
 	"sigs.k8s.io/cluster-api/util/version"
 )
 
+// SetupWebhookWithManager sets up the webhook with the Manager.
 func (webhook *ClusterClass) SetupWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &clusterv1.ClusterClass{}).
 		WithValidator(webhook).
@@ -55,7 +59,8 @@ func (webhook *ClusterClass) SetupWebhookWithManager(mgr ctrl.Manager) error {
 
 // ClusterClass implements a validation and defaulting webhook for ClusterClass.
 type ClusterClass struct {
-	Client client.Reader
+	Client          client.Reader
+	MHCProgramCache cache.Cache[cel.ProgramEntry]
 }
 
 var _ admission.Validator[*clusterv1.ClusterClass] = &ClusterClass{}
@@ -78,7 +83,7 @@ func (webhook *ClusterClass) ValidateDelete(ctx context.Context, clusterClass *c
 	}
 
 	if len(clusters) > 0 {
-		clustersList := clog.ListToString(clusters, func(cluster clusterv1.Cluster) string {
+		clustersList := logutil.ListToString(clusters, func(cluster clusterv1.Cluster) string {
 			return klog.KObj(&cluster).String()
 		}, 3)
 		return nil, apierrors.NewForbidden(clusterv1.GroupVersion.WithResource("ClusterClass").GroupResource(), clusterClass.Name,
@@ -90,12 +95,19 @@ func (webhook *ClusterClass) ValidateDelete(ctx context.Context, clusterClass *c
 func (webhook *ClusterClass) validate(ctx context.Context, oldClusterClass, newClusterClass *clusterv1.ClusterClass) error {
 	// NOTE: ClusterClass and managed topologies are behind ClusterTopology feature gate flag; the web hook
 	// must prevent creating new objects when the feature flag is disabled.
-	if !feature.Gates.Enabled(feature.ClusterTopology) {
+	if !features.Gates.Enabled(features.ClusterTopology) {
 		return field.Forbidden(
 			field.NewPath("spec"),
 			"can be set only if the ClusterTopology feature flag is enabled",
 		)
 	}
+	if !features.Gates.Enabled(features.ClusterClassInlineTemplates) && anyInlineTemplateIsSet(newClusterClass) {
+		return field.Forbidden(
+			field.NewPath("spec"),
+			"inline templates can only be set if the ClusterClassInlineTemplates feature flag is enabled",
+		)
+	}
+
 	var allErrs field.ErrorList
 
 	// Ensure all template references are valid.
@@ -109,8 +121,10 @@ func (webhook *ClusterClass) validate(ctx context.Context, oldClusterClass, newC
 
 	allErrs = append(allErrs, validateClusterClassRollout(newClusterClass)...)
 
+	allErrs = append(allErrs, validateMachinePoolsFeatureGate(newClusterClass.Spec.Workers.MachinePools, field.NewPath("spec", "workers", "machinePools"))...)
+
 	// Ensure MachineHealthChecks are valid.
-	allErrs = append(allErrs, validateMachineHealthCheckClasses(newClusterClass)...)
+	allErrs = append(allErrs, validateMachineHealthCheckClasses(webhook.MHCProgramCache, newClusterClass)...)
 
 	// Ensure NamingStrategies are valid.
 	allErrs = append(allErrs, validateNamingStrategies(newClusterClass)...)
@@ -257,6 +271,26 @@ func (webhook *ClusterClass) validateKubernetesVersionsOfClusters(clusters []clu
 					c.Spec.Topology.Version, c.Name),
 			))
 		}
+
+		// Same for the versions used by MachineDeployments/MachinePools. Without this a version
+		// could be removed here, and from then on every update to that Cluster would be rejected
+		// by ValidateClusterForClusterClass.
+		for _, md := range c.Spec.Topology.Workers.MachineDeployments {
+			if md.Version != "" && !kubernetesVersions.Has(md.Version) {
+				allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "kubernetesVersions"),
+					fmt.Sprintf("Kubernetes Version %s is used by MachineDeployment %s of Cluster %q but not set in ClusterClass",
+						md.Version, md.Name, c.Name),
+				))
+			}
+		}
+		for _, mp := range c.Spec.Topology.Workers.MachinePools {
+			if mp.Version != "" && !kubernetesVersions.Has(mp.Version) {
+				allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "kubernetesVersions"),
+					fmt.Sprintf("Kubernetes Version %s is used by MachinePool %s of Cluster %q but not set in ClusterClass",
+						mp.Version, mp.Name, c.Name),
+				))
+			}
+		}
 	}
 
 	return allErrs
@@ -388,7 +422,7 @@ func validateClusterClassRollout(clusterClass *clusterv1.ClusterClass) field.Err
 	return allErrs
 }
 
-func validateMachineHealthCheckClasses(clusterClass *clusterv1.ClusterClass) field.ErrorList {
+func validateMachineHealthCheckClasses(mhcProgramCache cache.Cache[cel.ProgramEntry], clusterClass *clusterv1.ClusterClass) field.ErrorList {
 	var allErrs field.ErrorList
 
 	// Validate ControlPlane MachineHealthCheck if defined.
@@ -396,10 +430,11 @@ func validateMachineHealthCheckClasses(clusterClass *clusterv1.ClusterClass) fie
 		fldPath := field.NewPath("spec", "controlPlane", "healthCheck")
 
 		allErrs = append(allErrs, validateMachineHealthCheckNodeStartupTimeoutSeconds(fldPath, clusterClass.Spec.ControlPlane.HealthCheck.Checks.NodeStartupTimeoutSeconds)...)
+		allErrs = append(allErrs, validateMachineHealthCheckUnhealthyExpressions(mhcProgramCache, fldPath, clusterClass.Spec.ControlPlane.HealthCheck.Checks.UnhealthyExpressions)...)
 		allErrs = append(allErrs, validateMachineHealthCheckUnhealthyLessThanOrEqualTo(fldPath, clusterClass.Spec.ControlPlane.HealthCheck.Remediation.TriggerIf.UnhealthyLessThanOrEqualTo)...)
 
 		// Ensure ControlPlane does not define a MachineHealthCheck if it does not define MachineInfrastructure.
-		if !clusterClass.Spec.ControlPlane.MachineInfrastructure.TemplateRef.IsDefined() {
+		if !clusterClass.Spec.ControlPlane.MachineInfrastructure.IsDefined() {
 			allErrs = append(allErrs, field.Forbidden(
 				fldPath,
 				"can be only set if spec.controlPlane.machineInfrastructure is set",
@@ -415,6 +450,7 @@ func validateMachineHealthCheckClasses(clusterClass *clusterv1.ClusterClass) fie
 		fldPath := field.NewPath("spec", "workers", "machineDeployments").Key(md.Class).Child("healthCheck")
 
 		allErrs = append(allErrs, validateMachineHealthCheckNodeStartupTimeoutSeconds(fldPath, md.HealthCheck.Checks.NodeStartupTimeoutSeconds)...)
+		allErrs = append(allErrs, validateMachineHealthCheckUnhealthyExpressions(mhcProgramCache, fldPath, md.HealthCheck.Checks.UnhealthyExpressions)...)
 		allErrs = append(allErrs, validateMachineHealthCheckUnhealthyLessThanOrEqualTo(fldPath, md.HealthCheck.Remediation.TriggerIf.UnhealthyLessThanOrEqualTo)...)
 		allErrs = append(allErrs, validateRemediationMaxInFlight(fldPath.Child("remediation"), md.HealthCheck.Remediation.MaxInFlight)...)
 	}
@@ -503,12 +539,12 @@ func validateNamingStrategies(clusterClass *clusterv1.ClusterClass) field.ErrorL
 
 func validateClusterClassMetadata(clusterClass *clusterv1.ClusterClass) field.ErrorList {
 	var allErrs field.ErrorList //nolint:prealloc // Not all paths append
-	allErrs = append(allErrs, clusterClass.Spec.ControlPlane.Metadata.Validate(field.NewPath("spec", "controlPlane", "metadata"))...)
+	allErrs = append(allErrs, validationutil.ValidateObjectMeta(clusterClass.Spec.ControlPlane.Metadata, field.NewPath("spec", "controlPlane", "metadata"))...)
 	for _, m := range clusterClass.Spec.Workers.MachineDeployments {
-		allErrs = append(allErrs, m.Metadata.Validate(field.NewPath("spec", "workers", "machineDeployments").Key(m.Class).Child("template", "metadata"))...)
+		allErrs = append(allErrs, validationutil.ValidateObjectMeta(m.Metadata, field.NewPath("spec", "workers", "machineDeployments").Key(m.Class).Child("template", "metadata"))...)
 	}
 	for _, m := range clusterClass.Spec.Workers.MachinePools {
-		allErrs = append(allErrs, m.Metadata.Validate(field.NewPath("spec", "workers", "machinePools").Key(m.Class).Child("template", "metadata"))...)
+		allErrs = append(allErrs, validationutil.ValidateObjectMeta(m.Metadata, field.NewPath("spec", "workers", "machinePools").Key(m.Class).Child("template", "metadata"))...)
 	}
 	return allErrs
 }
@@ -521,11 +557,12 @@ func validateTaints(clusterClass *clusterv1.ClusterClass) field.ErrorList {
 	for _, md := range clusterClass.Spec.Workers.MachineDeployments {
 		fldPath := field.NewPath("spec", "workers", "machineDeployments").Key(md.Class).Child("taints")
 		allErrs = append(allErrs, taints.ValidateMachineTaints(md.Taints, fldPath)...)
+		allErrs = append(allErrs, validateMachineTaintsForWorkers(md.Taints, nil, fldPath)...)
 	}
 
 	for _, mp := range clusterClass.Spec.Workers.MachinePools {
 		fldPath := field.NewPath("spec", "workers", "machinePools").Key(mp.Class).Child("taints")
-		allErrs = append(allErrs, taints.ValidateMachineTaints(mp.Taints, fldPath)...)
+		allErrs = append(allErrs, validateMachinePoolTaints(mp.Taints, fldPath)...)
 	}
 
 	return allErrs
@@ -576,4 +613,34 @@ func validateKubernetesVersions(versions []string) field.ErrorList {
 		previousVersion = &semV
 	}
 	return allErrs
+}
+
+func anyInlineTemplateIsSet(clusterClass *clusterv1.ClusterClass) bool {
+	if clusterClass.Spec.Infrastructure.Template.IsDefined() {
+		return true
+	}
+	if clusterClass.Spec.ControlPlane.Template.IsDefined() {
+		return true
+	}
+	if clusterClass.Spec.ControlPlane.MachineInfrastructure.Template.IsDefined() {
+		return true
+	}
+	for _, mdClass := range clusterClass.Spec.Workers.MachineDeployments {
+		if mdClass.Infrastructure.Template.IsDefined() {
+			return true
+		}
+		if mdClass.Bootstrap.Template.IsDefined() {
+			return true
+		}
+	}
+	for _, mpClass := range clusterClass.Spec.Workers.MachinePools {
+		if mpClass.Infrastructure.Template.IsDefined() {
+			return true
+		}
+		if mpClass.Bootstrap.Template.IsDefined() {
+			return true
+		}
+	}
+
+	return false
 }

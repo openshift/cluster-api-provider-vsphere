@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ import (
 	deprecatedv1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	capicontrollerutil "sigs.k8s.io/cluster-api/util/controller"
 	"sigs.k8s.io/cluster-api/util/finalizers"
-	clog "sigs.k8s.io/cluster-api/util/log"
+	logutil "sigs.k8s.io/cluster-api/util/log"
 	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/cluster-api/util/paused"
 	"sigs.k8s.io/cluster-api/util/predicates"
@@ -81,27 +82,26 @@ const (
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines/status,verbs=get;list;watch
 // +kubebuilder:rbac:groups=vmoperator.vmware.com,resources=virtualmachines,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=vmoperator.vmware.com,resources=virtualmachineimages;virtualmachineimages/status,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=crd.nsx.vmware.com,resources=subnets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=crd.nsx.vmware.com,resources=subnetsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes;events;configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps/status,verbs=get;update;patch
 
 // AddMachineControllerToManager adds the machine controller to the provided
 // manager.
-func AddMachineControllerToManager(ctx context.Context, controllerManagerContext *capvcontext.ControllerManagerContext, mgr manager.Manager, supervisorBased bool, options controller.Options) error {
+func AddMachineControllerToManager(ctx context.Context, controllerManagerContext *capvcontext.ControllerManagerContext, mgr manager.Manager, supervisorBased bool, options controller.Options, networkProviderFactory inframanager.NetworkProviderFactory) error {
 	r := &machineReconciler{
 		Client:          controllerManagerContext.Client,
 		Recorder:        mgr.GetEventRecorderFor("vspheremachine-controller"),
 		VMService:       &services.VimMachineService{Client: controllerManagerContext.Client},
 		supervisorBased: supervisorBased,
+		logRateLimiter:  logutil.New(ctx),
 	}
 	predicateLog := ctrl.LoggerFrom(ctx).WithValues("controller", "vspheremachine")
 
 	if supervisorBased {
-		networkProvider, err := inframanager.GetNetworkProvider(ctx, controllerManagerContext.Client, controllerManagerContext.NetworkProvider)
-		if err != nil {
-			return pkgerrors.Wrap(err, "failed to create a network provider")
-		}
-		r.networkProvider = networkProvider
-		r.VMService = &vmoperator.VmopMachineService{Client: controllerManagerContext.Client, ConfigureControlPlaneVMReadinessProbe: r.networkProvider.SupportsVMReadinessProbe()}
+		r.networkProviderFactory = networkProviderFactory
+		r.VMService = &vmoperator.VmopMachineService{Client: controllerManagerContext.Client, LogRateLimiter: r.logRateLimiter}
 
 		// NOTE: use vm-operator native types for watches (the reconciler uses the internal hub version).
 		vm, err := conversionclient.WatchObject(r.Client, &vmoprvhub.VirtualMachine{})
@@ -181,12 +181,18 @@ func AddMachineControllerToManager(ctx context.Context, controllerManagerContext
 }
 
 type machineReconciler struct {
-	Client          client.Client
-	Recorder        record.EventRecorder
-	VMService       services.VSphereMachineService
-	networkProvider services.NetworkProvider
-	supervisorBased bool
+	Client                 client.Client
+	Recorder               record.EventRecorder
+	VMService              services.VSphereMachineService
+	networkProviderFactory inframanager.NetworkProviderFactory
+	supervisorBased        bool
+
+	// logRateLimiter reduces the noise of the log lines repeated on every reconcile while waiting for something.
+	logRateLimiter *logutil.Limiter
 }
+
+// logRateLimitInterval is the interval at which log lines repeated on every reconcile while waiting for something are logged.
+const logRateLimitInterval = time.Minute
 
 // Reconcile ensures the back-end state reflects the Kubernetes resource state intent.
 func (r *machineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, reterr error) {
@@ -232,7 +238,7 @@ func (r *machineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 
 	// AddOwners adds the owners of Machine as k/v pairs to the logger.
 	// Specifically, it will add KubeadmControlPlane, MachineSet and MachineDeployment.
-	ctx, log, err = clog.AddOwners(ctx, r.Client, machine)
+	ctx, log, err = logutil.AddOwners(ctx, r.Client, machine)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -300,7 +306,14 @@ func (r *machineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 			),
 		)
 
-		if err := conditions.SetSummaryCondition(machineContext.GetVSphereMachine(), machineContext.GetVSphereMachine(), infrav1.VSphereMachineReadyCondition,
+		if machineContext.IsHostInMaintenance() {
+			conditions.Set(machineContext.GetVSphereMachine(), metav1.Condition{
+				Type:    infrav1.VSphereMachineReadyCondition,
+				Status:  metav1.ConditionFalse,
+				Reason:  vmwarev1.VSphereMachineHostMaintenanceReason,
+				Message: "VirtualMachine is not ready because its host is in maintenance",
+			})
+		} else if err := conditions.SetSummaryCondition(machineContext.GetVSphereMachine(), machineContext.GetVSphereMachine(), infrav1.VSphereMachineReadyCondition,
 			conditions.ForConditionTypes{
 				infrav1.VSphereMachineVirtualMachineProvisionedCondition,
 			},
@@ -366,8 +379,29 @@ func (r *machineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 		return reconcile.Result{}, pkgerrors.Wrapf(err, "failed to get VSphereCluster")
 	}
 
+	// For supervisor based clusters, resolve the network provider for this cluster and seed the
+	// machine context with provider-specific configuration.
+	var np services.NetworkProvider
+	if r.supervisorBased {
+		supervisorMachineCtx, ok := machineContext.(*vmware.SupervisorMachineContext)
+		if !ok {
+			return reconcile.Result{}, pkgerrors.New("received unexpected SupervisorMachineContext type")
+		}
+		np, err = r.networkProviderFactory.ForCluster(ctx, supervisorMachineCtx.VSphereCluster)
+		if err != nil {
+			if errors.Is(err, inframanager.ErrNetworkProviderEmpty) {
+				log.Info("Network Provider is empty, wait for a valid value")
+				return reconcile.Result{RequeueAfter: 10 * time.Second}, nil
+			}
+			return reconcile.Result{}, pkgerrors.Wrapf(err,
+				"failed to resolve network provider for VSphereCluster %s",
+				klog.KObj(supervisorMachineCtx.VSphereCluster))
+		}
+		supervisorMachineCtx.ConfigureControlPlaneVMReadinessProbe = np.SupportsVMReadinessProbe()
+	}
+
 	// Handle non-deleted machines
-	return r.reconcileNormal(ctx, machineContext)
+	return r.reconcileNormal(ctx, machineContext, np)
 }
 
 func (r *machineReconciler) reconcileDelete(ctx context.Context, machineCtx capvcontext.MachineContext) (reconcile.Result, error) {
@@ -384,7 +418,7 @@ func (r *machineReconciler) reconcileDelete(ctx context.Context, machineCtx capv
 		if apierrors.IsNotFound(err) {
 			// The VM is deleted so remove the finalizer.
 			if ctrlutil.RemoveFinalizer(machineCtx.GetVSphereMachine(), infrav1.MachineFinalizer) {
-				log.Info(fmt.Sprintf("Removing finalizer %s", infrav1.MachineFinalizer))
+				log.Info(fmt.Sprintf("VSphereMachine %s deleted", machineCtx.GetVSphereMachine().GetName()), "duration", time.Since(machineCtx.GetVSphereMachine().GetDeletionTimestamp().Time).Truncate(time.Second/10))
 			}
 			return reconcile.Result{}, nil
 		}
@@ -403,7 +437,7 @@ func (r *machineReconciler) reconcileDelete(ctx context.Context, machineCtx capv
 	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil
 }
 
-func (r *machineReconciler) reconcileNormal(ctx context.Context, machineCtx capvcontext.MachineContext) (reconcile.Result, error) {
+func (r *machineReconciler) reconcileNormal(ctx context.Context, machineCtx capvcontext.MachineContext, np services.NetworkProvider) (reconcile.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 
 	err := r.VMService.SyncFailureReason(ctx, machineCtx)
@@ -427,7 +461,7 @@ func (r *machineReconciler) reconcileNormal(ctx context.Context, machineCtx capv
 			return reconcile.Result{}, nil
 		}
 	} else {
-		if err := r.setVMModifiers(ctx, machineCtx); err != nil {
+		if err := r.setVMModifiers(ctx, machineCtx, np); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
@@ -435,7 +469,7 @@ func (r *machineReconciler) reconcileNormal(ctx context.Context, machineCtx capv
 	// Make sure bootstrap data is available and populated.
 	if machineCtx.GetMachine().Spec.Bootstrap.DataSecretName == nil {
 		if !util.IsControlPlaneMachine(machineCtx.GetVSphereMachine()) && !conditions.IsTrue(machineCtx.GetCluster(), clusterv1.ClusterControlPlaneInitializedCondition) {
-			log.Info("Waiting for the control plane to be initialized, skipping reconciliation")
+			r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForProvisioningPrerequisitesKey(machineCtx.GetVSphereMachine(), "ControlPlaneInitialized"), "Waiting for the control plane to be initialized")
 			deprecatedv1beta1conditions.MarkFalse(machineCtx.GetVSphereMachine(), infrav1.VMProvisionedV1Beta1Condition, clusterv1.WaitingForControlPlaneAvailableV1Beta1Reason, clusterv1.ConditionSeverityInfo, "")
 			conditions.Set(machineCtx.GetVSphereMachine(), metav1.Condition{
 				Type:   infrav1.VSphereMachineVirtualMachineProvisionedCondition,
@@ -444,7 +478,7 @@ func (r *machineReconciler) reconcileNormal(ctx context.Context, machineCtx capv
 			})
 			return ctrl.Result{}, nil
 		}
-		log.Info("Waiting for bootstrap data to be ready, skipping reconciliation")
+		r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForProvisioningPrerequisitesKey(machineCtx.GetVSphereMachine(), "BootstrapData"), "Waiting for bootstrap data to be ready")
 		deprecatedv1beta1conditions.MarkFalse(machineCtx.GetVSphereMachine(), infrav1.VMProvisionedV1Beta1Condition, infrav1.WaitingForBootstrapDataV1Beta1Reason, clusterv1.ConditionSeverityInfo, "")
 		conditions.Set(machineCtx.GetVSphereMachine(), metav1.Condition{
 			Type:   infrav1.VSphereMachineVirtualMachineProvisionedCondition,
@@ -453,6 +487,8 @@ func (r *machineReconciler) reconcileNormal(ctx context.Context, machineCtx capv
 		})
 		return reconcile.Result{}, nil
 	}
+
+	r.logRateLimiter.Forget(waitingForProvisioningPrerequisitesKey(machineCtx.GetVSphereMachine(), ""))
 
 	requeue, err := r.VMService.ReconcileNormal(ctx, machineCtx)
 	if err != nil {
@@ -476,6 +512,13 @@ func (r *machineReconciler) reconcileNormal(ctx context.Context, machineCtx capv
 		Reason: infrav1.VSphereMachineVirtualMachineProvisionedReason,
 	})
 	return reconcile.Result{}, nil
+}
+
+// waitingForProvisioningPrerequisitesKey identifies the wait of a VSphereMachine for the control plane or the bootstrap data.
+// Note: The step is a value, so a change of the step is logged immediately while the duration still counts from the first wait;
+// the key is forgotten once the bootstrap data is available.
+func waitingForProvisioningPrerequisitesKey(vSphereMachine client.Object, step string) logutil.Key {
+	return logutil.NewKey("WaitingForProvisioningPrerequisites", logutil.WithObjects(vSphereMachine), logutil.WithValues(step))
 }
 
 // patchMachineLabelsWithHostInfo adds the ESXi host information as a label to the Machine object.
@@ -506,9 +549,8 @@ func (r *machineReconciler) patchMachineLabelsWithHostInfo(ctx context.Context, 
 	return patchHelper.Patch(ctx, machine)
 }
 
-// Return hooks that will be invoked when a VirtualMachine is created.
-func (r *machineReconciler) setVMModifiers(ctx context.Context, machineCtx capvcontext.MachineContext) error {
-	log := ctrl.LoggerFrom(ctx)
+// setVMModifiers sets hooks that will be invoked when a VirtualMachine is created.
+func (r *machineReconciler) setVMModifiers(ctx context.Context, machineCtx capvcontext.MachineContext, np services.NetworkProvider) error {
 	supervisorMachineCtx, ok := machineCtx.(*vmware.SupervisorMachineContext)
 	if !ok {
 		return pkgerrors.New("received unexpected MachineContext. expecting SupervisorMachineContext type")
@@ -517,8 +559,7 @@ func (r *machineReconciler) setVMModifiers(ctx context.Context, machineCtx capvc
 	networkModifier := func(obj runtime.Object) (runtime.Object, error) {
 		// No need to check the type. We know this will be a VirtualMachine
 		vm, _ := obj.(*vmoprvhub.VirtualMachine)
-		log.V(3).Info("Applying network config to VM")
-		err := r.networkProvider.ConfigureVirtualMachine(ctx, supervisorMachineCtx.GetClusterContext(), supervisorMachineCtx.VSphereMachine, vm)
+		err := np.ConfigureVirtualMachine(ctx, supervisorMachineCtx.GetClusterContext(), supervisorMachineCtx.VSphereMachine, vm)
 		if err != nil {
 			return nil, pkgerrors.Errorf("failed to configure machine network: %+v", err)
 		}

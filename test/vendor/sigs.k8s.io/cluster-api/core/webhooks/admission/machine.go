@@ -23,19 +23,19 @@ import (
 	"github.com/blang/semver/v4"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/core/webhooks/conversion"
-	"sigs.k8s.io/cluster-api/feature"
 	"sigs.k8s.io/cluster-api/internal/util/taints"
+	"sigs.k8s.io/cluster-api/pkg/features"
 	"sigs.k8s.io/cluster-api/util/labels"
 )
 
 const defaultNodeDeletionTimeoutSeconds = int32(10)
 
+// SetupWebhookWithManager sets up the webhook with the Manager.
 func (webhook *Machine) SetupWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &clusterv1.Machine{}).
 		WithDefaulter(webhook).
@@ -73,7 +73,7 @@ func (webhook *Machine) Default(_ context.Context, m *clusterv1.Machine) error {
 // DefaultMachineNodeDeletionTimeoutSeconds defaults the Machine NodeDeletionTimeoutSeconds field.
 func DefaultMachineNodeDeletionTimeoutSeconds(m *clusterv1.Machine) {
 	if m.Spec.Deletion.NodeDeletionTimeoutSeconds == nil {
-		m.Spec.Deletion.NodeDeletionTimeoutSeconds = ptr.To(defaultNodeDeletionTimeoutSeconds)
+		m.Spec.Deletion.NodeDeletionTimeoutSeconds = new(defaultNodeDeletionTimeoutSeconds)
 	}
 }
 
@@ -136,7 +136,7 @@ func (webhook *Machine) validate(oldM, newM *clusterv1.Machine) error {
 func validateMachineTaintsForWorkers(taints []clusterv1.MachineTaint, machine *clusterv1.Machine, taintsPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
-	if !feature.Gates.Enabled(feature.MachineTaintPropagation) {
+	if !features.Gates.Enabled(features.MachineTaintPropagation) {
 		return allErrs
 	}
 

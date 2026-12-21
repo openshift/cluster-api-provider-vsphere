@@ -23,7 +23,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	. "github.com/onsi/gomega" //nolint:revive,staticcheck
+	. "github.com/onsi/gomega"
 	pkgerrors "github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/api/apitesting/fuzzer"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -67,6 +67,11 @@ type RoundTripCheckTypesInput struct {
 	// Instruct the type checked about a field rename, e.g. "VirtualMachine.Status.NodeName": "Host",
 	// Note: currently this applies only to fields of type scalar (not to pointers, array, map, struct).
 	FieldNameMap map[string]string
+
+	// PointerToValueFields lists hub field paths whose pointer values are represented
+	// by the identical non-pointer type in an older spoke API. Fuzzers should normalize
+	// pointer states that cannot be represented by the spoke API.
+	PointerToValueFields sets.Set[string]
 }
 
 type roundTripCheckTypesOptions struct {
@@ -109,8 +114,8 @@ func RoundTripTest(input RoundTripTestInput) func(*testing.T) {
 				g.Fail("Hub type must implement sigs.k8s.io/cluster-api-provider-vsphere/pkg/conversion/api/meta/Convertible")
 			}
 
-			funcs := append(input.FuzzerFuncs, func(_ runtimeserializer.CodecFactory) []interface{} {
-				return []interface{}{
+			funcs := append(input.FuzzerFuncs, func(_ runtimeserializer.CodecFactory) []any {
+				return []any{
 					func(in *conversionmeta.SourceTypeMeta, _ randfill.Continue) {
 						// Ensure SourceTypeMeta is not set by the fuzzer.
 						in.APIVersion = ""
@@ -164,8 +169,11 @@ func inspectTypes(t *testing.T, hubT reflect.Type, spokeT reflect.Type, path *fi
 	g := NewWithT(t)
 
 	// If hub type is a pointer, inspect Elem types.
-	// Note: Current logic assumes that when a field in hub is a pointer, also the corresponding spoke field is. This can be improved in the future.
 	if hubT.Kind() == reflect.Pointer {
+		if spokeT.Kind() != reflect.Pointer && options.PointerToValueFields.Has(path.String()) {
+			g.Expect(hubT.Elem()).To(Equal(spokeT), fmt.Sprintf("field %s has incompatible pointer and value types in hub and spoke", path.String()))
+			return
+		}
 		g.Expect(spokeT.Kind()).To(Equal(reflect.Pointer), fmt.Sprintf("field %s is a pointer in hub, not in spoke", path.String()))
 		inspectTypes(t, hubT.Elem(), spokeT.Elem(), path, options)
 		return
@@ -202,8 +210,7 @@ func inspectTypes(t *testing.T, hubT reflect.Type, spokeT reflect.Type, path *fi
 		// If hub type is a struct, checks fields in the hub type when they have a corresponding field in the spoke type.
 		// Note: hub types are a superset of spoke types in different API versions.
 		spokeFieldNamesWithHubFieldMatch := sets.New[string]()
-		for i := 0; i < hubT.NumField(); i++ {
-			hubField := hubT.Field(i)
+		for hubField := range hubT.Fields() {
 			hubFieldName := hubField.Name
 			fieldPath := path.Child(hubFieldName)
 
@@ -232,8 +239,7 @@ func inspectTypes(t *testing.T, hubT reflect.Type, spokeT reflect.Type, path *fi
 
 		// If a full match is required, also check the other way around: all the spoke fields have a corresponding field in hub.
 		if options.fullMatchRequired {
-			for i := 0; i < spokeT.NumField(); i++ {
-				spokeField := spokeT.Field(i)
+			for spokeField := range spokeT.Fields() {
 				spokeFieldName := spokeField.Name
 				if spokeFieldNamesWithHubFieldMatch.Has(spokeFieldName) {
 					continue

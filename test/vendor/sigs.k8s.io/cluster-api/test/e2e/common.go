@@ -24,6 +24,7 @@ import (
 	"github.com/blang/semver/v4"
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega/types"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -51,7 +52,7 @@ const (
 var stableReleaseMarkerPrefix = "go://sigs.k8s.io/cluster-api@v%s"
 var latestReleaseMarkerPrefix = "go://sigs.k8s.io/cluster-api@latest-v%s"
 
-func Byf(format string, a ...interface{}) {
+func Byf(format string, a ...any) {
 	By(fmt.Sprintf(format, a...))
 }
 
@@ -62,18 +63,18 @@ func HaveValidVersion(version string) types.GomegaMatcher {
 
 type validVersionMatcher struct{ version string }
 
-func (m *validVersionMatcher) Match(_ interface{}) (success bool, err error) {
+func (m *validVersionMatcher) Match(_ any) (success bool, err error) {
 	if _, err := semver.ParseTolerant(m.version); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (m *validVersionMatcher) FailureMessage(_ interface{}) (message string) {
+func (m *validVersionMatcher) FailureMessage(_ any) (message string) {
 	return fmt.Sprintf("Expected\n%s\n%s", m.version, " to be a valid version ")
 }
 
-func (m *validVersionMatcher) NegatedFailureMessage(_ interface{}) (message string) {
+func (m *validVersionMatcher) NegatedFailureMessage(_ any) (message string) {
 	return fmt.Sprintf("Expected\n%s\n%s", m.version, " not to be a valid version ")
 }
 
@@ -95,7 +96,7 @@ func initScheme() *runtime.Scheme {
 	return sc
 }
 
-func dumpKindClusterLogs(ctx context.Context, artifactFolder string, clusterProxy framework.ClusterProxy) {
+func dumpKindClusterLogsAndPods(ctx context.Context, artifactFolder string, clusterProxy framework.ClusterProxy) {
 	if clusterProxy == nil {
 		return
 	}
@@ -130,4 +131,16 @@ func dumpKindClusterLogs(ctx context.Context, artifactFolder string, clusterProx
 			fmt.Printf("Failed to get logs for the cluster node %s: %v\n", nodeName, err)
 		}
 	}
+
+	// Dump all Pods across all namespaces so that provider pods that failed
+	// to start (e.g. during clusterctl init) are captured in the artifacts.
+	framework.DumpResourcesForCluster(ctx, framework.DumpResourcesForClusterInput{
+		Lister:  clusterProxy.GetClient(),
+		LogPath: filepath.Join(artifactFolder, "clusters", clusterProxy.GetName(), "resources"),
+		Resources: []framework.DumpNamespaceAndGVK{
+			{
+				GVK: corev1.SchemeGroupVersion.WithKind("Pod"),
+			},
+		},
+	})
 }

@@ -18,10 +18,12 @@ package vmware
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	. "github.com/onsi/gomega"
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	"k8s.io/utils/ptr"
@@ -95,10 +97,98 @@ func TestVSphereMachineTemplate_Validate(t *testing.T) {
 				},
 			}
 
-			webhook := &VSphereMachineTemplate{}
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
 			_, err := webhook.validate(context.Background(), nil, vSphereMachineTemplate)
 			if tc.wantErr {
 				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+func TestVSphereMachineTemplate_Validate_NoOwningCluster(t *testing.T) {
+	// Network config that would fail validateNetwork for VDS (primary interfaces are forbidden).
+	networkWithPrimary := vmwarev1.VSphereMachineNetworkSpec{
+		Interfaces: vmwarev1.InterfacesSpec{
+			Primary: vmwarev1.InterfaceSpec{
+				NetworkRef: vmwarev1.InterfaceNetworkReference{
+					Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnetSet.Kind,
+					APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnetSet.GroupVersion().String(),
+					Name:       "primary-subnetset",
+				},
+			},
+		},
+	}
+
+	tests := []struct {
+		name    string
+		obj     *vmwarev1.VSphereMachineTemplate
+		wantErr bool
+		errMsg  string
+	}{
+		{
+			name: "skips validateNetwork when cluster-name label is missing",
+			obj: &vmwarev1.VSphereMachineTemplate{
+				ObjectMeta: metav1.ObjectMeta{Name: "cc-template"},
+				Spec: vmwarev1.VSphereMachineTemplateSpec{
+					Template: vmwarev1.VSphereMachineTemplateResource{
+						Spec: vmwarev1.VSphereMachineSpec{Network: networkWithPrimary},
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "still validates namingStrategy when cluster-name label is missing",
+			obj: &vmwarev1.VSphereMachineTemplate{
+				ObjectMeta: metav1.ObjectMeta{Name: "cc-template"},
+				Spec: vmwarev1.VSphereMachineTemplateSpec{
+					Template: vmwarev1.VSphereMachineTemplateResource{
+						Spec: vmwarev1.VSphereMachineSpec{
+							Network: networkWithPrimary,
+							Naming:  vmwarev1.VirtualMachineNamingSpec{Template: "{{ invalid"},
+						},
+					},
+				},
+			},
+			wantErr: true,
+			errMsg:  "invalid VirtualMachine name template",
+		},
+		{
+			name: "still validates policies when cluster-name label is missing",
+			obj: &vmwarev1.VSphereMachineTemplate{
+				ObjectMeta: metav1.ObjectMeta{Name: "cc-template"},
+				Spec: vmwarev1.VSphereMachineTemplateSpec{
+					Template: vmwarev1.VSphereMachineTemplateResource{
+						Spec: vmwarev1.VSphereMachineSpec{
+							Network: networkWithPrimary,
+							Policies: []vmwarev1.PolicyRef{
+								{Name: "policy-1", Kind: "ComputePolicy"},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+			errMsg:  "policies can only be set when feature gate InfrastructurePolicies is enabled",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.ClusterNetworkProvider, true)
+			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.MultiNetworks, true)
+
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestNetworkProviderFactory(t, manager.VDSNetworkProvider)}
+			_, err := webhook.validate(context.Background(), nil, tc.obj)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+				if tc.errMsg != "" {
+					g.Expect(err.Error()).To(ContainSubstring(tc.errMsg))
+				}
 			} else {
 				g.Expect(err).NotTo(HaveOccurred())
 			}
@@ -188,7 +278,7 @@ func TestVSphereMachineTemplate_ValidateInterfaces(t *testing.T) {
 				},
 			},
 			wantErr:    true,
-			wantErrMsg: "primary interface can not be set when network provider is vsphere-network",
+			wantErrMsg: fmt.Sprintf("primary interface can not be set when network provider is %s", manager.VDSNetworkProvider),
 		},
 		{
 			name:            "secondary interface with wrong type for VDS provider",
@@ -279,13 +369,107 @@ func TestVSphereMachineTemplate_ValidateInterfaces(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name:            "ExternallyManaged accepts cross-provider primary and secondary interfaces",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+								APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:            "ExternallyManaged rejects missing primary interface",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: "eth1",
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+								APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "primary interface must be defined",
+		},
+		{
+			name:            "ExternallyManaged rejects duplicate interface names",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{{
+						Name: pkgnetwork.PrimaryInterfaceName,
+						InterfaceSpec: vmwarev1.InterfaceSpec{
+							NetworkRef: vmwarev1.InterfaceNetworkReference{
+								Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+								APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+								Name:       "management-network",
+							},
+						},
+					}},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "interface name is already in use",
+		},
+		{
+			name:            "ExternallyManaged interfaces rejected when MultiNetworks is off",
+			featureGate:     false,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			network: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+				},
+			},
+			wantErr:    true,
+			wantErrMsg: "interfaces can only be set when feature gate MultiNetworks is enabled",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.MultiNetworks, tc.featureGate)
-			webhook := &VSphereMachineTemplate{NetworkProvider: tc.networkProvider}
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, tc.networkProvider)}
 			obj := &vmwarev1.VSphereMachineTemplate{
 				Spec: vmwarev1.VSphereMachineTemplateSpec{
 					Template: vmwarev1.VSphereMachineTemplateResource{
@@ -348,14 +532,14 @@ func TestVSphereMachineTemplate_ValidateUpdate_Immutability(t *testing.T) {
 			name:        "return no error if no modification",
 			newTemplate: oldTemplate,
 			oldTemplate: oldTemplate,
-			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(false)}},
+			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: new(false)}},
 			wantError:   false,
 		},
 		{
 			name:        "don't allow modification of spec.template.spec",
 			newTemplate: newTemplate,
 			oldTemplate: oldTemplate,
-			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(false)}},
+			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: new(false)}},
 			wantError:   true,
 			wantErrMsg:  "VSphereMachineTemplate spec.template.spec field is immutable",
 		},
@@ -363,14 +547,14 @@ func TestVSphereMachineTemplate_ValidateUpdate_Immutability(t *testing.T) {
 			name:        "allow differences between defaulted value and empty of spec.template.spec.powerOffMode",
 			newTemplate: newTemplateWithoutPowerOffMode,
 			oldTemplate: oldTemplateWithDefaultedPowerOffMode,
-			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(false)}},
+			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: new(false)}},
 			wantError:   false,
 		},
 		{
 			name:        "don't allow modification even with skip immutability annotation when not dry run",
 			newTemplate: newTemplateSkipImmutabilityAnnotationSet,
 			oldTemplate: oldTemplate,
-			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(false)}},
+			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: new(false)}},
 			wantError:   true,
 			wantErrMsg:  "VSphereMachineTemplate spec.template.spec field is immutable",
 		},
@@ -378,7 +562,7 @@ func TestVSphereMachineTemplate_ValidateUpdate_Immutability(t *testing.T) {
 			name:        "don't allow modification when dry run but no skip immutability annotation",
 			newTemplate: newTemplate,
 			oldTemplate: oldTemplate,
-			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(true)}},
+			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: new(true)}},
 			wantError:   true,
 			wantErrMsg:  "VSphereMachineTemplate spec.template.spec field is immutable",
 		},
@@ -386,7 +570,7 @@ func TestVSphereMachineTemplate_ValidateUpdate_Immutability(t *testing.T) {
 			name:        "skip immutability check when dry run and skip immutability annotation set",
 			newTemplate: newTemplateSkipImmutabilityAnnotationSet,
 			oldTemplate: oldTemplate,
-			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: ptr.To(true)}},
+			req:         &admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{DryRun: new(true)}},
 			wantError:   false,
 		},
 	}
@@ -394,7 +578,7 @@ func TestVSphereMachineTemplate_ValidateUpdate_Immutability(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
-			webhook := &VSphereMachineTemplate{}
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
 			ctx := context.Background()
 			if tc.req != nil {
 				ctx = admission.NewContextWithRequest(ctx, *tc.req)
@@ -435,7 +619,7 @@ func TestVSphereMachineTemplate_ValidatePoliciesFeatureGate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.InfrastructurePolicies, tc.featureGate)
-			webhook := &VSphereMachineTemplate{}
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
 			obj := &vmwarev1.VSphereMachineTemplate{
 				Spec: vmwarev1.VSphereMachineTemplateSpec{
 					Template: vmwarev1.VSphereMachineTemplateResource{
@@ -452,6 +636,55 @@ func TestVSphereMachineTemplate_ValidatePoliciesFeatureGate(t *testing.T) {
 			if tc.wantErr {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err.Error()).To(ContainSubstring("policies can only be set when feature gate InfrastructurePolicies is enabled"))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+func TestVSphereMachineTemplate_ValidateVolumeControllerParametersFeatureGate(t *testing.T) {
+	tests := []struct {
+		name        string
+		featureGate bool
+		wantErr     bool
+	}{
+		{
+			name:        "controller parameters set when feature gate disabled",
+			featureGate: false,
+			wantErr:     true,
+		},
+		{
+			name:        "controller parameters set when feature gate enabled",
+			featureGate: true,
+			wantErr:     false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.VolumeControllerParameters, tc.featureGate)
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
+			obj := &vmwarev1.VSphereMachineTemplate{
+				Spec: vmwarev1.VSphereMachineTemplateSpec{
+					Template: vmwarev1.VSphereMachineTemplateResource{
+						Spec: vmwarev1.VSphereMachineSpec{
+							Volumes: []vmwarev1.VSphereMachineVolume{
+								{
+									Name:                "etcd",
+									ControllerBusNumber: new(int32(0)),
+								},
+							},
+						},
+					},
+				},
+			}
+
+			_, err := webhook.validate(context.Background(), nil, obj)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(err.Error()).To(ContainSubstring("can only be set when feature gate VolumeControllerParameters is enabled"))
 			} else {
 				g.Expect(err).NotTo(HaveOccurred())
 			}
@@ -707,7 +940,43 @@ func TestVSphereMachineTemplate_ValidateVLANs(t *testing.T) {
 				},
 			},
 			wantErr:    true,
-			wantErrMsg: "vlans can only be set when network provider is NSX-VPC",
+			wantErrMsg: fmt.Sprintf("vlans can only be set when network provider is %s or %s", manager.NSXVPCNetworkProvider, manager.ExternallyManagedNetworkProvider),
+		},
+		{
+			name:            "valid vlans for ExternallyManaged network provider",
+			featureGate:     true,
+			networkProvider: manager.ExternallyManagedNetworkProvider,
+			networkSpec: vmwarev1.VSphereMachineNetworkSpec{
+				Interfaces: vmwarev1.InterfacesSpec{
+					Primary: vmwarev1.InterfaceSpec{
+						NetworkRef: vmwarev1.InterfaceNetworkReference{
+							Kind:       pkgnetwork.NetworkGVKNSXTVPCSubnet.Kind,
+							APIVersion: pkgnetwork.NetworkGVKNSXTVPCSubnet.GroupVersion().String(),
+							Name:       "workload-subnet",
+						},
+					},
+					Secondary: []vmwarev1.SecondaryInterfaceSpec{
+						{
+							Name: "eth1",
+							InterfaceSpec: vmwarev1.InterfaceSpec{
+								NetworkRef: vmwarev1.InterfaceNetworkReference{
+									Kind:       pkgnetwork.NetworkGVKNetOperator.Kind,
+									APIVersion: pkgnetwork.NetworkGVKNetOperator.GroupVersion().String(),
+									Name:       "management-network",
+								},
+							},
+						},
+					},
+				},
+				VLANs: []vmwarev1.VLANSpec{
+					{
+						Name: "vlan101",
+						ID:   ptr.To[int32](101),
+						Link: "eth1",
+					},
+				},
+			},
+			wantErr: false,
 		},
 		{
 			name:            "vlans name duplicate with primary interface name",
@@ -783,7 +1052,7 @@ func TestVSphereMachineTemplate_ValidateVLANs(t *testing.T) {
 			g := NewWithT(t)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.MultiNetworks, true)
 			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.VLANSubinterface, tc.featureGate)
-			webhook := &VSphereMachineTemplate{NetworkProvider: tc.networkProvider}
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, tc.networkProvider)}
 			obj := &vmwarev1.VSphereMachineTemplate{
 				Spec: vmwarev1.VSphereMachineTemplateSpec{
 					Template: vmwarev1.VSphereMachineTemplateResource{
@@ -799,6 +1068,64 @@ func TestVSphereMachineTemplate_ValidateVLANs(t *testing.T) {
 				if tc.wantErrMsg != "" {
 					g.Expect(err.Error()).To(ContainSubstring(tc.wantErrMsg))
 				}
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+func TestVSphereMachineTemplate_Validate_Affinity(t *testing.T) {
+	configuredAffinity := vmwarev1.AffinitySpec{
+		VMAntiAffinity: vmwarev1.VMAntiAffinitySpec{
+			PreferredDuringSchedulingPreferredDuringExecution: &[]vmwarev1.VMAffinityTerm{
+				{
+					LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"foo": "bar"}},
+					TopologyKey:   corev1.LabelHostname,
+				},
+			},
+		},
+	}
+	tests := []struct {
+		name        string
+		featureGate bool
+		affinity    vmwarev1.AffinitySpec
+		wantErr     bool
+	}{
+		{
+			name: "affinity omitted when feature gate disabled",
+		},
+		{
+			name:     "affinity set when feature gate disabled",
+			affinity: configuredAffinity,
+			wantErr:  true,
+		},
+		{
+			name:        "affinity set when feature gate enabled",
+			featureGate: true,
+			affinity:    configuredAffinity,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.WorkerStrictAntiAffinity, tc.featureGate)
+			webhook := &VSphereMachineTemplate{NetworkProviderFactory: newTestStaticNetworkProviderFactory(t, manager.VDSNetworkProvider)}
+			obj := &vmwarev1.VSphereMachineTemplate{
+				Spec: vmwarev1.VSphereMachineTemplateSpec{
+					Template: vmwarev1.VSphereMachineTemplateResource{
+						Spec: vmwarev1.VSphereMachineSpec{
+							Affinity: tc.affinity,
+						},
+					},
+				},
+			}
+
+			_, err := webhook.ValidateCreate(context.Background(), obj)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(err.Error()).To(ContainSubstring("affinity can only be set when feature gate WorkerStrictAntiAffinity is enabled"))
 			} else {
 				g.Expect(err).NotTo(HaveOccurred())
 			}

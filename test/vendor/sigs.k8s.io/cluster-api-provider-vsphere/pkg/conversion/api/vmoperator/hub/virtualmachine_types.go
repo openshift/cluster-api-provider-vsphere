@@ -94,6 +94,9 @@ const (
 	// to the desired state.
 	VirtualMachinePowerStateSynced = "VirtualMachinePowerStateSynced"
 
+	// VirtualMachineInfraInMaintenanceReason reports that infrastructure maintenance prevents power state convergence.
+	VirtualMachineInfraInMaintenanceReason = "InfraInMaintenance"
+
 	// VirtualMachineGuestNetworkConfigSynced indicates the VM's guest network
 	// configuration is synced to the desired state, determined by whether or
 	// not the guest is reporting the expected IP address(es).
@@ -618,6 +621,9 @@ type VirtualMachineSpec struct {
 	// the ComputePolicy object from the vsphere.policy.vmware.com API group
 	// has a field named spec.type. Only ComputePolicy objects with
 	// type=Optional may be applied explicitly to a VM.
+	//
+	// Valid policy types are: ComputePolicy, AutomaticVMEvictionPolicy,
+	// BestEffortRestartPolicy, ControlledRebalancingPolicy.
 	// +optional
 	Policies []PolicySpec `json:"policies,omitempty"`
 }

@@ -24,24 +24,25 @@ import (
 
 	"github.com/blang/semver/v4"
 	pkgerrors "github.com/pkg/errors"
-	v1 "k8s.io/api/admission/v1"
+	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/core/webhooks/conversion"
-	"sigs.k8s.io/cluster-api/feature"
 	topologynames "sigs.k8s.io/cluster-api/internal/topology/names"
 	"sigs.k8s.io/cluster-api/internal/util/taints"
+	"sigs.k8s.io/cluster-api/pkg/features"
+	validationutil "sigs.k8s.io/cluster-api/util/validation"
 )
 
+// SetupWebhookWithManager sets up the webhook with the Manager.
 func (webhook *MachineDeployment) SetupWebhookWithManager(mgr ctrl.Manager) error {
 	if webhook.decoder == nil {
 		webhook.decoder = admission.NewDecoder(mgr.GetScheme())
@@ -77,7 +78,7 @@ func (webhook *MachineDeployment) Default(ctx context.Context, m *clusterv1.Mach
 	}
 
 	var oldMD *clusterv1.MachineDeployment
-	if req.Operation == v1.Update {
+	if req.Operation == admissionv1.Update {
 		oldMD = &clusterv1.MachineDeployment{}
 		if err := webhook.decoder.DecodeRaw(req.OldObject, oldMD); err != nil {
 			return pkgerrors.Wrapf(err, "failed to decode oldObject to MachineDeployment")
@@ -93,7 +94,7 @@ func (webhook *MachineDeployment) Default(ctx context.Context, m *clusterv1.Mach
 	if err != nil {
 		return err
 	}
-	m.Spec.Replicas = ptr.To[int32](replicas)
+	m.Spec.Replicas = new(replicas)
 
 	if m.Spec.Selector.MatchLabels == nil {
 		m.Spec.Selector.MatchLabels = make(map[string]string)
@@ -110,10 +111,10 @@ func (webhook *MachineDeployment) Default(ctx context.Context, m *clusterv1.Mach
 	// Default RollingUpdate strategy only if strategy type is RollingUpdate.
 	if m.Spec.Rollout.Strategy.Type == clusterv1.RollingUpdateMachineDeploymentStrategyType {
 		if m.Spec.Rollout.Strategy.RollingUpdate.MaxSurge == nil {
-			m.Spec.Rollout.Strategy.RollingUpdate.MaxSurge = ptr.To(intstr.FromInt32(1))
+			m.Spec.Rollout.Strategy.RollingUpdate.MaxSurge = new(intstr.FromInt32(1))
 		}
 		if m.Spec.Rollout.Strategy.RollingUpdate.MaxUnavailable == nil {
-			m.Spec.Rollout.Strategy.RollingUpdate.MaxUnavailable = ptr.To(intstr.FromInt32(0))
+			m.Spec.Rollout.Strategy.RollingUpdate.MaxUnavailable = new(intstr.FromInt32(0))
 		}
 	}
 
@@ -196,7 +197,7 @@ func (webhook *MachineDeployment) validate(oldMD, newMD *clusterv1.MachineDeploy
 
 	// MachineSet preflight checks that should be skipped could also be set as annotation on the MachineDeployment
 	// since MachineDeployment annotations are synced to the MachineSet.
-	if feature.Gates.Enabled(feature.MachineSetPreflightChecks) {
+	if features.Gates.Enabled(features.MachineSetPreflightChecks) {
 		if err := validateSkippedMachineSetPreflightChecks(newMD); err != nil {
 			allErrs = append(allErrs, err)
 		}
@@ -241,7 +242,7 @@ func (webhook *MachineDeployment) validate(oldMD, newMD *clusterv1.MachineDeploy
 	allErrs = append(allErrs, validateMachineTaintsForWorkers(newMD.Spec.Template.Spec.Taints, nil, specPath.Child("template", "spec", "taints"))...)
 
 	// Validate the metadata of the template.
-	allErrs = append(allErrs, newMD.Spec.Template.Validate(specPath.Child("template", "metadata"))...)
+	allErrs = append(allErrs, validationutil.ValidateObjectMeta(newMD.Spec.Template.ObjectMeta, specPath.Child("template", "metadata"))...)
 
 	if len(allErrs) == 0 {
 		return nil

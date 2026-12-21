@@ -24,7 +24,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/naming"
 )
 
 // Catalog contains all information about RuntimeHooks defined in Cluster API,
@@ -43,16 +42,12 @@ type Catalog struct {
 
 	// gvhToHookDescriptor maps a GroupVersionHook to the corresponding hook descriptor.
 	gvhToHookDescriptor map[GroupVersionHook]HookDescriptor
-
-	// catalogName is the name of this catalog. It is set based on the stack of the New caller.
-	// This is useful for error reporting to indicate the origin of the Catalog.
-	catalogName string
 }
 
 // Hook is a marker interface for a RuntimeHook function.
 // RuntimeHook functions should be defined as a: func(*RequestType, *ResponseType).
 // The name of the func should be the name of the hook.
-type Hook interface{}
+type Hook any
 
 // HookDescriptor is a data structure which holds
 // all information about a Hook.
@@ -92,8 +87,6 @@ func New() *Catalog {
 		gvhToType:           map[GroupVersionHook]reflect.Type{},
 		typeToGVH:           map[reflect.Type]GroupVersionHook{},
 		gvhToHookDescriptor: map[GroupVersionHook]HookDescriptor{},
-		// Note: We have to ignore the current file so that GetNameFromCallsite retrieves the name of the caller of New (the parent).
-		catalogName: naming.GetNameFromCallsite("sigs.k8s.io/cluster-api/exp/runtime/catalog/catalog.go"),
 	}
 }
 
@@ -123,11 +116,11 @@ func (c *Catalog) AddHook(gv schema.GroupVersion, hookFunc Hook, hookMeta *HookM
 	}
 
 	// Create request and response objects based on the input types.
-	request, ok := reflect.New(t.In(0).Elem()).Interface().(runtime.Object)
+	request, ok := reflect.TypeAssert[runtime.Object](reflect.New(t.In(0).Elem()))
 	if !ok {
 		panic("Hook request (first parameter) must be a runtime.Object")
 	}
-	response, ok := reflect.New(t.In(1).Elem()).Interface().(runtime.Object)
+	response, ok := reflect.TypeAssert[runtime.Object](reflect.New(t.In(1).Elem()))
 	if !ok {
 		panic("Hook response (second parameter) must be a runtime.Object")
 	}
@@ -143,7 +136,7 @@ func (c *Catalog) AddHook(gv schema.GroupVersion, hookFunc Hook, hookMeta *HookM
 
 	// Validate that the GVH is not already registered with another type.
 	if oldT, found := c.gvhToType[gvh]; found && oldT != t {
-		panic(fmt.Sprintf("Double registration of different type for %v: old=%v.%v, new=%v.%v in catalog %q", gvh, oldT.PkgPath(), oldT.Name(), t.PkgPath(), t.Name(), c.catalogName))
+		panic(fmt.Sprintf("Double registration of different type for %v: old=%v.%v, new=%v.%v in catalog", gvh, oldT.PkgPath(), oldT.Name(), t.PkgPath(), t.Name()))
 	}
 
 	// Add GVH <=> RuntimeHook function mappings.
@@ -185,7 +178,7 @@ func (c *Catalog) AllKnownHooks() map[GroupVersionHook]HookDescriptor {
 
 // Convert will attempt to convert in into out. Both must be pointers.
 // Returns an error if the conversion isn't possible.
-func (c *Catalog) Convert(in, out interface{}, context interface{}) error {
+func (c *Catalog) Convert(in, out any, context any) error {
 	return c.scheme.Convert(in, out, context)
 }
 
@@ -200,7 +193,7 @@ func (c *Catalog) GroupVersionHook(hookFunc Hook) (GroupVersionHook, error) {
 
 	gvh, ok := c.typeToGVH[t]
 	if !ok {
-		return emptyGroupVersionHook, fmt.Errorf("hook %s is not registered in catalog %q", HookName(hookFunc), c.catalogName)
+		return emptyGroupVersionHook, fmt.Errorf("hook %s is not registered in catalog", HookName(hookFunc))
 	}
 	return gvh, nil
 }
@@ -223,7 +216,7 @@ func (c *Catalog) GroupVersionKind(obj runtime.Object) (schema.GroupVersionKind,
 func (c *Catalog) Request(hook GroupVersionHook) (schema.GroupVersionKind, error) {
 	descriptor, ok := c.gvhToHookDescriptor[hook]
 	if !ok {
-		return emptyGroupVersionKind, fmt.Errorf("failed to get request GVK for hook %s: hook is not registered in catalog %q", hook, c.catalogName)
+		return emptyGroupVersionKind, fmt.Errorf("failed to get request GVK for hook %s: hook is not registered in catalog", hook)
 	}
 
 	return descriptor.Request, nil
@@ -233,7 +226,7 @@ func (c *Catalog) Request(hook GroupVersionHook) (schema.GroupVersionKind, error
 func (c *Catalog) Response(hook GroupVersionHook) (schema.GroupVersionKind, error) {
 	descriptor, ok := c.gvhToHookDescriptor[hook]
 	if !ok {
-		return emptyGroupVersionKind, fmt.Errorf("failed to get response GVK for hook %s: hook is not registered in catalog %q", hook, c.catalogName)
+		return emptyGroupVersionKind, fmt.Errorf("failed to get response GVK for hook %s: hook is not registered in catalog", hook)
 	}
 
 	return descriptor.Response, nil
@@ -243,7 +236,7 @@ func (c *Catalog) Response(hook GroupVersionHook) (schema.GroupVersionKind, erro
 func (c *Catalog) NewRequest(hook GroupVersionHook) (runtime.Object, error) {
 	descriptor, ok := c.gvhToHookDescriptor[hook]
 	if !ok {
-		return nil, fmt.Errorf("failed to create request object for hook %s: hook is not registered in catalog %q", hook, c.catalogName)
+		return nil, fmt.Errorf("failed to create request object for hook %s: hook is not registered in catalog", hook)
 	}
 	obj, err := c.scheme.New(descriptor.Request)
 	if err != nil {
@@ -256,7 +249,7 @@ func (c *Catalog) NewRequest(hook GroupVersionHook) (runtime.Object, error) {
 func (c *Catalog) NewResponse(hook GroupVersionHook) (runtime.Object, error) {
 	descriptor, ok := c.gvhToHookDescriptor[hook]
 	if !ok {
-		return nil, fmt.Errorf("failed to create response object for hook %s: hook is not registered in catalog %q", hook, c.catalogName)
+		return nil, fmt.Errorf("failed to create response object for hook %s: hook is not registered in catalog", hook)
 	}
 	obj, err := c.scheme.New(descriptor.Response)
 	if err != nil {
